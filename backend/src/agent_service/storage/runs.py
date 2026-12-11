@@ -71,6 +71,14 @@ async def get_run(conn: AsyncConnection, run_id, for_update: bool = False) -> di
     return r
 
 
+async def is_settled(conn: AsyncConnection, run_id) -> bool:
+    """The run ended and no experiment or revalidation job is waiting or running for it."""
+    r = await (await _cur(conn).execute(
+        "SELECT r.status = ANY(%s) AND NOT EXISTS (SELECT 1 FROM app.jobs j WHERE j.run_id=r.id AND j.status IN ('queued','running')) AS done "
+        "FROM app.runs r WHERE r.id=%s", (list(TERMINAL), run_id))).fetchone()
+    return r is None or r["done"]
+
+
 async def list_runs(conn: AsyncConnection, limit: int = 50) -> list[dict]:
     return await (await _cur(conn).execute("SELECT * FROM app.runs ORDER BY created_at DESC LIMIT %s", (limit,))).fetchall()
 

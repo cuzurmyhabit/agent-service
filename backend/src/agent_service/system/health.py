@@ -11,7 +11,7 @@ from agent_service import __version__
 from agent_service.core.config import Settings
 from agent_service.llm.lock import load_lock, normalize_digest
 from agent_service.llm.ollama_client import probe
-from agent_service.storage.db import check_readiness
+from agent_service.storage.db import check_readiness, read_activity
 
 
 def docker_ready(timeout: float = 5.0) -> tuple[bool, str]:
@@ -105,7 +105,7 @@ def runner_status(settings: Settings, timeout: float = 5.0) -> tuple[bool, str]:
     return True, f"{d['image_tag']} {d['image_id'][:19]}"
 
 
-def health_payload(settings: Settings, active_job_id: str | None = None) -> dict[str, Any]:
+def health_payload(settings: Settings) -> dict[str, Any]:
     db = check_readiness(settings)
     model = model_status(settings)
     dock_ok, dock_msg = docker_ready()
@@ -122,14 +122,18 @@ def health_payload(settings: Settings, active_job_id: str | None = None) -> dict
         dock_ok, dock_msg = runner_status(settings)
         if not dock_ok:
             issues.append(dock_msg)
-    ready = db.ready and model_ready and dock_ok
+    activity = read_activity(settings) if db.ready else None
+    worker_ok = activity is None or activity.worker_running   # unknown is not reported as stopped
+    if not worker_ok:
+        issues.append("워커가 실행 중이 아닙니다. 접수한 작업이 시작되지 않습니다 (make up)")
+    ready = db.ready and model_ready and dock_ok and worker_ok
     return {
         "status": "ready" if ready else "not_ready",
         "version": __version__,
         "model_ready": model_ready,
         "model_locked": model.locked,
         "docker_ready": dock_ok,
-        "active_job_id": active_job_id,
+        "active_job_id": activity.active_job_id if activity else None,
         "issues": issues,
         "database_ready": db.ready,
     }

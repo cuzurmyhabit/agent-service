@@ -19,6 +19,7 @@ from typing import Any
 from psycopg import AsyncConnection
 
 from agent_service.core.errors import AgentServiceError, Code, ErrorDetail
+from agent_service.core.text import split_lines
 from agent_service.retrieval.search import search
 from agent_service.retrieval.snapshot import read_blob
 from agent_service.storage import runs, store
@@ -44,7 +45,7 @@ async def find(conn: AsyncConnection, snapshot_id: str, query: str, emb, setting
         hits = [h for h in hits if h.exact and h.kind == "code"]
     out = []
     for h in hits:
-        body = h.body.splitlines()[:MAX_READ_LINES]
+        body = split_lines(h.body)[:MAX_READ_LINES]
         out.append(FoundRange(str(h.source_version_id), h.start_line, h.start_line + max(0, len(body) - 1), "\n".join(body)))
     return out
 
@@ -57,7 +58,7 @@ async def read_range(conn: AsyncConnection, snapshot_id: str, source_version_id:
         raise AgentServiceError(Code.VALIDATION_FAILED, "줄 범위가 자료 밖이거나 80줄을 넘습니다.", http_status=422,
                               details=[ErrorDetail("lines", f"1..{src['line_count']}, <= 80", f"{start}-{end}")])
     text = await asyncio.to_thread(read_blob, blob_root, src["content_hash"])
-    lines = text.decode("utf-8").splitlines()
+    lines = split_lines(text.decode("utf-8"))
     return FoundRange(str(src["id"]), start, end, "\n".join(lines[start - 1:end]))
 
 

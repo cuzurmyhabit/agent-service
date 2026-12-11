@@ -337,3 +337,38 @@ def test_tests_that_read_the_wall_clock_are_caught_at_runtime(client, repo, fake
     view = client.get(f"/api/v1/experiments/{r.json()['id']}").json()
     assert view["clock_probe"]["status"] == "clock_dependent" and set(view["clock_probe"]["changed_tests"]) == set(TESTS)
     assert any(code == "clock_probe_clock_dependent" for _, _, code, _ in events(dt["run"]["id"]))
+
+
+def test_events_stay_open_for_an_experiment_and_then_end(client, repo, fake_runner):
+    """`run.finished` is not the last event of a run, and a settled stream says so."""
+    dt = investigated(client, repo)
+    rid = dt["run"]["id"]
+    assert experiment(client, dt).status_code == 202
+    run_compare([preds()])
+    with client.stream("GET", f"/api/v1/runs/{rid}/events") as r:
+        body = "\n".join(r.iter_lines())
+    assert body.index("run.finished") < body.index("experiment_queued")
+    last = max(s for s, *_ in events(rid))
+    assert client.get(f"/api/v1/runs/{rid}/events", params={"after": last}).status_code == 204   # the browser stops reconnecting
+
+
+def test_cancelling_a_waiting_run_cancels_its_queued_experiment(client, repo, fake_runner):
+    r = client.post("/api/v1/runs", json={"snapshot_id": repo["snapshot"]["id"], "log_text": LOG, "test_profile_id": "pytest_sample_v1", "test_ids": TESTS},
+                    headers=key())
+    drain(lambda ctx: ScriptFake.from_outputs([HYP2, d(action="request_input", question="러너 시간대는?")]))
+    dt = detail(client, r.json()["id"])
+    assert dt["run"]["status"] == "waiting_input"
+    assert experiment(client, dt).status_code == 202
+    dt = detail(client, dt["run"]["id"])
+    c = client.post(f"/api/v1/runs/{dt['run']['id']}/cancel", json={"expected_run_revision": dt["run"]["state_revision"]}, headers=key())
+    assert c.status_code == 202
+    assert [x["status"] for x in detail(client, dt["run"]["id"])["experiments"]] == ["cancelled"]
+
+
+def test_class_and_parameter_test_ids_are_accepted(client, repo):
+    body = {"snapshot_id": repo["snapshot"]["id"], "log_text": LOG, "test_profile_id": "pytest_sample_v1"}
+    f = TESTS[0].split("::")[0]
+    r = client.post("/api/v1/runs", json=body | {"test_ids": [f"{f}::TestX::test_y", f"{f}::test_z[a, b]"]}, headers=key())
+    assert r.status_code == 202, r.text
+    sql("UPDATE app.jobs SET status='cancelled' WHERE run_id=%s", uuid.UUID(r.json()["id"]))
+    assert client.post("/api/v1/runs", json=body | {"log_text": "a\0b", "test_ids": []}, headers=key()).status_code == 422

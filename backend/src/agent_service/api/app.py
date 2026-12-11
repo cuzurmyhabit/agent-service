@@ -59,6 +59,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return JSONResponse(error_body(Code.DATABASE_NOT_READY, "DB에 연결할 수 없습니다. `make db-up` 후 다시 시도하세요.", True,
                                        [{"field": "database", "expected": "reachable", "actual": type(exc).__name__}]), status_code=503)
 
+    @app.exception_handler(psycopg.DataError)
+    async def _bad_value(_: Request, exc: psycopg.DataError):   # e.g. a NUL character, which PostgreSQL text cannot hold
+        return JSONResponse(error_body(Code.VALIDATION_FAILED, "저장할 수 없는 값이 들어 있습니다(NUL 문자 등)."), status_code=422)
+
+    @app.exception_handler(Exception)
+    async def _unexpected(_: Request, exc: Exception):   # the traceback still goes to the server log
+        return JSONResponse(error_body(Code.INTERNAL, "서버 내부 오류입니다. API 로그를 확인하세요.", False,
+                                       [{"field": "exception", "expected": None, "actual": type(exc).__name__}]), status_code=500)
+
     @app.exception_handler(RequestValidationError)
     async def _validation_error(_: Request, exc: RequestValidationError):
         details = [
@@ -88,9 +97,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         @app.get("/{path:path}")
         async def spa(path: str):
             candidate = (FRONTEND_DIST / path).resolve()
-            if path and candidate.is_file() and FRONTEND_DIST in candidate.parents:
+            if path and path != "index.html" and candidate.is_file() and FRONTEND_DIST in candidate.parents:
                 return FileResponse(candidate)
-            return FileResponse(FRONTEND_DIST / "index.html")
+            # assets have hashed names and may be cached; the page that names them must be re-checked, or an update stays invisible
+            return FileResponse(FRONTEND_DIST / "index.html", headers={"Cache-Control": "no-cache"})
 
     return app
 

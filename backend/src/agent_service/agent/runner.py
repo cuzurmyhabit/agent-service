@@ -4,8 +4,8 @@
   continued, so a reclaimed job resumes where the last completed node left off.
 * An interrupt (request_input) ends the job: the run becomes `waiting_input` and the
   worker slot and model slot are released (nothing waits inside the worker).
-* Model/DB failures mark the run `failed` with an ErrorEnvelope (an API failure is not a
-  hypothesis verdict). Cancellation ends as `cancelled` after the work actually stopped.
+* Model failures mark the run `failed` with an ErrorEnvelope (an API failure is not a
+  hypothesis verdict). A lost database connection is raised to the worker, which replays the job. Cancellation ends as `cancelled` after the work actually stopped.
 """
 
 from __future__ import annotations
@@ -13,7 +13,9 @@ from __future__ import annotations
 import logging
 import uuid
 
+import psycopg
 from langgraph.types import Command
+from psycopg_pool import PoolTimeout
 
 from agent_service.agent.investigation import Deps, RunCancelled, build_graph
 from agent_service.core.errors import AgentServiceError
@@ -40,8 +42,8 @@ async def run_investigation(deps: Deps, checkpointer, run_id: str, resume_text: 
     config = {"configurable": {"thread_id": run["thread_id"]}, "recursion_limit": 100}
     try:
         snap = await graph.aget_state(config)
-        if resume_text is not None:
-            inp = Command(resume=resume_text)
+        if resume_text is not None and (snap.interrupts or not snap.next):
+            inp = Command(resume=resume_text)   # a replayed job whose answer was already consumed continues below instead
         elif not snap.values:
             inp = {"run_id": str(run_id)}
         elif snap.interrupts:
@@ -56,6 +58,8 @@ async def run_investigation(deps: Deps, checkpointer, run_id: str, resume_text: 
         return await _finish_cancel(deps, run_id)
     except AgentServiceError as exc:
         return await _fail(deps, run_id, _envelope(exc.code, exc.message, exc.retryable))
+    except (psycopg.OperationalError, PoolTimeout):
+        raise   # the database went away, not the investigation: the worker keeps the job and replays it from the ledger
     except Exception as exc:  # recorded, not swallowed
         log.exception("run %s failed", run_id)
         return await _fail(deps, run_id, _envelope("INTERNAL", f"{type(exc).__name__}: {str(exc)[:300]}", False))

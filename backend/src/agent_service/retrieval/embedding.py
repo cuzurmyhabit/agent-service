@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -101,6 +103,7 @@ class E5Embedder:
         self.fingerprint = lock.pipeline_fingerprint
         self.batch_size = batch_size
         self.tokenizer = self.model.tokenizer
+        self._lock = threading.RLock()   # searches run in worker threads; the tokenizer is not re-entrant across threads
 
     def _check_pooling(self) -> None:
         pooling = [m for m in self.model if type(m).__name__ == "Pooling"]
@@ -109,14 +112,16 @@ class E5Embedder:
             raise AgentServiceError(Code.MODEL_PROTOCOL_INVALID, "E5 풀링이 mean이 아닙니다.", http_status=503)
 
     def count_tokens(self, text: str) -> int:
-        return len(self.tokenizer(text, add_special_tokens=True, truncation=False)["input_ids"])
+        with self._lock:
+            return len(self.tokenizer(text, add_special_tokens=True, truncation=False)["input_ids"])
 
     def _encode(self, texts: list[str]):
-        for t in texts:
-            n = self.count_tokens(t)
-            if n > MAX_TOKENS:
-                raise AgentServiceError(Code.CONTEXT_BUDGET_EXCEEDED, "E5 입력이 512토큰을 넘습니다.", details=[ErrorDetail("e5_tokens", "<= 512", str(n))])
-        return self.model.encode(texts, batch_size=self.batch_size, normalize_embeddings=True, convert_to_numpy=True, show_progress_bar=False)
+        with self._lock:
+            for t in texts:
+                n = self.count_tokens(t)
+                if n > MAX_TOKENS:
+                    raise AgentServiceError(Code.CONTEXT_BUDGET_EXCEEDED, "E5 입력이 512토큰을 넘습니다.", details=[ErrorDetail("e5_tokens", "<= 512", str(n))])
+            return self.model.encode(texts, batch_size=self.batch_size, normalize_embeddings=True, convert_to_numpy=True, show_progress_bar=False)
 
     def embed_queries(self, queries: list[str]):
         return self._encode([QUERY_PREFIX + q for q in queries])
@@ -133,6 +138,31 @@ def passage_input(path: str, symbol: str | None, body: str) -> str:
     return PASSAGE_PREFIX + METADATA_TEMPLATE.format(path=path, symbol=symbol or "-") + body
 
 
-@lru_cache(maxsize=1)
+def fit_passage(path: str, symbol: str | None, body: str, count: Callable[[str], int]) -> str:
+    """Passage input within the model limit. Chunks are cut at line ends, so one long line (a README
+    paragraph, minified JSON) or a long heading can still exceed it: embed its beginning instead of
+    refusing to index the whole repository. The stored chunk body is not shortened."""
+    inp = passage_input(path, symbol, body)
+    while count(inp) > MAX_TOKENS and (len(body) > 1 or (symbol and len(symbol) > 1)):
+        if symbol and len(symbol) > 120:
+            symbol = symbol[:120]
+        else:
+            body = body[: max(1, len(body) * 3 // 4)]
+            if len(body) == 1:
+                symbol = None
+        inp = passage_input(path, symbol, body)
+    return inp
+
+
+_LOAD = threading.Lock()
+
+
 def get_embedder(local_path: str, lock_file: str, batch_size: int = 8) -> E5Embedder:
+    """One model per process: without the lock, searches that arrive during the first load would each load a copy."""
+    with _LOAD:
+        return _load_embedder(local_path, lock_file, batch_size)
+
+
+@lru_cache(maxsize=1)
+def _load_embedder(local_path: str, lock_file: str, batch_size: int) -> E5Embedder:
     return E5Embedder(Path(local_path), load_embedding_lock(Path(lock_file)), batch_size)

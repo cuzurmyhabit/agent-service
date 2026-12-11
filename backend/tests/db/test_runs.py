@@ -440,3 +440,35 @@ def test_only_finish_or_ask_after_three_steps_without_new_evidence(client, snaps
     assert [k for k in ledger(run["id"]) if k.startswith("tool:")] == ["tool:0", "tool:1", "tool:2"]
     assert sql("SELECT attempts, valid FROM app.model_calls WHERE run_id=%s AND call_key='decide:3'", run["id"]) == [(2, False)]
     assert "지금 근거로 finish" in fake.calls[4][0]["content"]
+
+
+def test_short_database_outage_replays_the_job_instead_of_failing_the_run(client, snapshot):
+    run = new_run(client, snapshot)
+
+    class Drops(FakeModel):
+        async def generate_json(self, messages, schema):
+            if len(self.calls) == 1:   # second model call: the connection is gone
+                raise psycopg.OperationalError("server closed the connection unexpectedly")
+            return await super().generate_json(messages, schema)
+
+    with pytest.raises(psycopg.OperationalError):   # main() catches this and waits for the database
+        drain(lambda ctx: Drops.from_outputs([HYP]))
+    assert client.get(f"/api/v1/runs/{run['id']}").json()["run"]["status"] == "running"
+    assert sql("SELECT status FROM app.jobs WHERE run_id=%s", run["id"]) == [("running",)]
+    sql("UPDATE app.jobs SET lease_expires_at=now() - interval '1 second' WHERE run_id=%s", run["id"])
+    drain(lambda ctx: FakeModel.from_outputs([d(action="finish"), DIAG_OK]))   # the hypothesis is not asked for again
+    assert client.get(f"/api/v1/runs/{run['id']}").json()["run"]["status"] == "completed"
+    assert ledger(run["id"]).count("hypothesize") == 1
+
+
+def test_repeated_database_loss_is_recorded_as_failed(client, snapshot):
+    run = new_run(client, snapshot)
+    sql("UPDATE app.jobs SET attempts=9 WHERE run_id=%s", run["id"])
+
+    class Gone(FakeModel):
+        async def generate_json(self, messages, schema):
+            raise psycopg.OperationalError("gone")
+
+    drain(lambda ctx: Gone())
+    r = client.get(f"/api/v1/runs/{run['id']}").json()["run"]
+    assert r["status"] == "failed" and r["error"]["code"] == "DATABASE_NOT_READY" and validate("RunSummary", r) == []

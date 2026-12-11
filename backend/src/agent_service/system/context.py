@@ -16,6 +16,7 @@ from agent_service.storage.db import check_readiness, make_app_pool
 class AppContext:
     settings: Settings
     pool_size: int
+    app_name: str = "agent-service-api"
     app_pool: object = None
     checkpoint_pool: object = None
     checkpointer: object = None
@@ -29,7 +30,7 @@ class AppContext:
 
     async def open(self) -> None:
         if self.settings.env_dsn("app"):
-            self.app_pool = make_app_pool(self.settings, self.pool_size)
+            self.app_pool = make_app_pool(self.settings, self.pool_size, app_name=self.app_name)
             await self.app_pool.open(wait=False)
 
     async def open_checkpointer(self) -> None:

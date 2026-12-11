@@ -25,10 +25,14 @@ from agent_service.core.errors import AgentServiceError
 from agent_service.llm import budget
 from agent_service.retrieval.indexer import index_snapshot
 from agent_service.storage import runs, store
+from agent_service.storage.db import WORKER_APP
 from agent_service.system.context import AppContext
 
 LEASE_SECONDS = 60
 CANCEL_POLL_SECONDS = 2.0
+MAX_ATTEMPTS = 5          # a job that loses the database this often is recorded as failed instead of being replayed again
+DB_LOST = (psycopg.OperationalError, PoolTimeout)
+DB_LOST_ERROR = {"code": "DATABASE_NOT_READY", "message": "DB 연결이 반복해서 끊겨 작업을 마치지 못했습니다."}
 log = logging.getLogger("agent_service.worker")
 
 
@@ -38,15 +42,18 @@ async def _heartbeat(ctx: AppContext, job: dict, owner: str, stop: asyncio.Event
         try:
             await asyncio.wait_for(stop.wait(), timeout=interval)
         except TimeoutError:
-            async with ctx.app_pool.connection() as conn:
-                if not await store.heartbeat(conn, job["id"], owner, LEASE_SECONDS):
-                    log.warning("lease lost for job %s", job["id"])
-                    return
-                if work is not None and job.get("run_id"):
-                    run = await runs.get_run(conn, job["run_id"])
-                    if run["status"] == "cancelling" and not work.done():
-                        log.info("cancel requested for run %s", job["run_id"])
-                        work.cancel()  # stops the in-flight model/tool call; the run is marked after it ended
+            try:
+                async with ctx.app_pool.connection() as conn:
+                    if not await store.heartbeat(conn, job["id"], owner, LEASE_SECONDS):
+                        log.warning("lease lost for job %s", job["id"])
+                        return
+                    if work is not None and job.get("run_id"):
+                        run = await runs.get_run(conn, job["run_id"])
+                        if run["status"] == "cancelling" and not work.done():
+                            log.info("cancel requested for run %s", job["run_id"])
+                            work.cancel()  # stops the in-flight model/tool call; the run is marked after it ended
+            except DB_LOST as exc:   # a short outage must not end the job: try again at the next beat
+                log.warning("heartbeat for job %s not recorded (%s)", job["id"], type(exc).__name__)
 
 
 def make_deps(ctx: AppContext, model, executor=None) -> Deps:
@@ -114,6 +121,11 @@ async def run_compare_job(ctx: AppContext, job: dict, owner: str, model, executo
             except AgentServiceError as exc:
                 status, error = "failed", {"code": exc.code, "message": exc.message}
                 await fail_experiment(deps, eid, exc.message)
+            except DB_LOST:
+                if job["attempts"] < MAX_ATTEMPTS:
+                    raise
+                status, error = "failed", DB_LOST_ERROR
+                await fail_experiment(deps, eid, DB_LOST_ERROR["message"])
             except Exception as exc:  # recorded, not swallowed
                 log.exception("compare job %s failed", job["id"])
                 status, error = "failed", {"code": "INTERNAL", "message": f"{type(exc).__name__}: {str(exc)[:300]}"}
@@ -137,6 +149,11 @@ async def run_job(ctx: AppContext, job: dict, owner: str, model_factory=default_
         try:
             await run_investigation_job(ctx, job, owner, model_factory(ctx), executor_factory(ctx))
             status, error = "completed", None
+        except DB_LOST:
+            if job["attempts"] < MAX_ATTEMPTS:
+                raise   # keep the lease: main() waits for the database and the job is reclaimed and replayed from the ledger
+            status, error = "failed", DB_LOST_ERROR
+            await _fail(make_deps(ctx, None), job["run_id"], {**DB_LOST_ERROR, "retryable": True, "details": [], "request_id": str(uuid.uuid4())})
         except Exception as exc:  # the run itself records model/tool failures; this is the job record
             log.exception("job %s failed", job["id"])
             status, error = "failed", {"code": "INTERNAL", "message": f"{type(exc).__name__}: {str(exc)[:300]}"}
@@ -162,6 +179,10 @@ async def run_job(ctx: AppContext, job: dict, owner: str, model_factory=default_
         status, error = "completed", None
     except AgentServiceError as exc:
         status, error = "failed", {"code": exc.code, "message": exc.message}
+    except DB_LOST:
+        if job["attempts"] < MAX_ATTEMPTS:
+            raise
+        status, error = "failed", DB_LOST_ERROR
     except Exception as exc:  # recorded, not swallowed
         log.exception("job %s failed", job["id"])
         status, error = "failed", {"code": "INTERNAL", "message": f"{type(exc).__name__}: {str(exc)[:300]}"}
@@ -177,7 +198,7 @@ async def run_job(ctx: AppContext, job: dict, owner: str, model_factory=default_
 async def main(once: bool = False, model_factory=default_model, executor_factory=default_executor) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     settings = get_settings()
-    ctx = AppContext(settings, settings.database.worker_pool_max_size)
+    ctx = AppContext(settings, settings.database.worker_pool_max_size, WORKER_APP)
     await ctx.open()
     await ctx.open_checkpointer()
     owner = f"{socket.gethostname()}:{os.getpid()}"
@@ -208,7 +229,7 @@ async def main(once: bool = False, model_factory=default_model, executor_factory
                     continue
                 log.info("claimed %s %s", job["kind"], job["id"])
                 await run_job(ctx, job, owner, model_factory, executor_factory)
-            except (psycopg.OperationalError, PoolTimeout) as exc:
+            except DB_LOST as exc:
                 # DB stopped or restarting: keep the process; an interrupted job keeps its lease and is
                 # reclaimed after it expires, then replays from the step ledger (no repeated side effects)
                 log.warning("DB connection lost (%s); waiting for the database", type(exc).__name__)

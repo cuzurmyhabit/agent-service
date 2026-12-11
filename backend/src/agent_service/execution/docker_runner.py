@@ -28,10 +28,11 @@ from pathlib import Path
 
 from agent_service.core.errors import AgentServiceError, Code
 from agent_service.core.hashing import canonical_hash
+from agent_service.core.text import NODE_ID
 
 PROFILE = "pytest_sample_v1"
 OUTPUT_LIMIT = 256 * 1024
-RESULT_LINE = re.compile(r"^(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)\s+(\S+?)(?:\s+-\s.*)?$")
+RESULT_LINE = re.compile(rf"^(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)\s+({NODE_ID})(?:\s+-\s.*)?$")
 RESOURCE_HINT = re.compile(r"(Resource temporarily unavailable|can't start new thread|MemoryError|Cannot allocate memory)")
 _LOCK = asyncio.Lock()
 
@@ -101,7 +102,7 @@ def parse_results(output: str) -> dict[str, str]:
     out: dict[str, str] = {}
     for ln in output.splitlines():
         m = RESULT_LINE.match(ln.strip())
-        if m and "::" in m.group(2):
+        if m:
             out[m.group(2)] = m.group(1)
     return out
 

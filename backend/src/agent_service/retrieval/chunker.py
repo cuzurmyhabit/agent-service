@@ -13,9 +13,12 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from agent_service.core.text import split_lines
+
 TARGET = 220
 MAX = 384
 OVERLAP = 32
+MAX_LINE_CHARS = 8000   # a single longer line (minified data) is stored and searched by its beginning only
 
 
 @dataclass(frozen=True)
@@ -45,10 +48,10 @@ def search_text(path: str, symbol: str | None, body: str) -> str:
 
 
 def _units_python(text: str) -> list[tuple[str | None, int, int]]:
-    lines = text.splitlines()
+    lines = split_lines(text)
     try:
         tree = ast.parse(text)
-    except SyntaxError:
+    except (SyntaxError, ValueError, RecursionError, MemoryError):   # not parseable: plain line windows
         return [(None, 1, max(1, len(lines)))]
     units: list[tuple[str | None, int, int]] = []
     covered_until = 0
@@ -74,7 +77,7 @@ def _units_python(text: str) -> list[tuple[str | None, int, int]]:
 
 
 def _units_markdown(text: str) -> list[tuple[str | None, int, int]]:
-    lines = text.splitlines()
+    lines = split_lines(text)
     heads = [i for i, line in enumerate(lines) if re.match(r"^#{1,6}\s", line)]
     if not heads or heads[0] != 0:
         heads = [0] + heads
@@ -107,7 +110,7 @@ def _split(lines: list[str], symbol: str | None, start: int, end: int, count: Ca
 
 
 def chunk_file(path: str, kind: str, text: str, count_tokens: Callable[[str], int]) -> list[Chunk]:
-    lines = text.splitlines()
+    lines = [ln[:MAX_LINE_CHARS] for ln in split_lines(text)]
     if not lines:
         return []
     if path.endswith(".py"):

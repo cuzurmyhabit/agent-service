@@ -15,6 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from agent_service.core.errors import AgentServiceError, Code, ErrorDetail
+from agent_service.core.text import failing_node_ids
 
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 KEEP = re.compile(r"(FAILED|ERROR|Error|error:|assert|Assert|Traceback|^E\s|^>\s|File \"|\.py:\d+|::|expected|got|Expected|Actual"
@@ -22,7 +23,8 @@ KEEP = re.compile(r"(FAILED|ERROR|Error|error:|assert|Assert|Traceback|^E\s|^>\s
 CALL = re.compile(r"(?<![\w.])([A-Za-z_]\w{2,})\s*\(")
 NOT_TARGETS = {"assert", "print", "len", "str", "int", "float", "list", "dict", "set", "tuple", "isinstance", "range", "sorted", "repr",
                "type", "bool", "open", "super", "min", "max", "sum", "any", "all", "round", "abs", "AssertionError"}
-TEST_ID = re.compile(r"\b([\w./-]+\.py::[\w\[\]./-]+)")
+PASSED_LINE = re.compile(r"^PASSED\s|\sPASSED(\s|$)")   # -rA / -v output: passing tests would use up the line budget
+MAX_LINE = 400                                           # one very long source line must not exceed the input budget
 PATH_LINE = re.compile(r"\b([\w./-]+\.py):(\d+)")
 
 POLICY = (
@@ -40,7 +42,7 @@ def compact_log(text: str, max_lines: int) -> tuple[list[str], int]:
     kept: list[str] = []
     seen: set[str] = set()
     for ln in lines:
-        if not ln.strip() or not KEEP.search(ln):
+        if not ln.strip() or not KEEP.search(ln) or PASSED_LINE.search(ln):
             continue
         key = ln.strip()
         if key in seen:
@@ -69,7 +71,7 @@ def called_symbols(text: str, limit: int = 3) -> list[str]:
 
 
 def failing_tests(text: str) -> list[str]:
-    return list(dict.fromkeys(m.group(1) for m in TEST_ID.finditer(ANSI.sub("", text))))
+    return failing_node_ids(ANSI.sub("", text))
 
 
 def mentioned_paths(text: str) -> list[tuple[str, int]]:
@@ -116,7 +118,7 @@ def _render(ci: ContextInput, task: str, level: tuple[int, int, int, int]) -> st
             body = e.excerpt.splitlines()
             shown = body[:ex_lines]
             more = f"\n  … ({len(body) - len(shown)}줄 더 있음)" if len(body) > len(shown) else ""
-            parts.append(f"{e.alias} {e.path}:{e.start}-{e.end}\n" + "\n".join("  " + ln for ln in shown) + more)
+            parts.append(f"{e.alias} {e.path}:{e.start}-{e.end}\n" + "\n".join("  " + (ln if len(ln) <= MAX_LINE else ln[:MAX_LINE] + " …(줄이 길어 생략)") for ln in shown) + more)
     omitted = len(ci.evidence) - len(ev)
     if omitted:
         parts.append(f"(예산 때문에 근거 {omitted}개를 생략했습니다. 별칭은 유지됩니다.)")

@@ -72,13 +72,20 @@ class Extraction:
 
 def _git(repo: Path, *args: str, input_bytes: bytes | None = None) -> bytes:
     env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, **GIT_ENV}
-    proc = subprocess.run([*GIT_SAFE, "-C", str(repo), *args], input=input_bytes, capture_output=True, env=env, timeout=60)
+    if not repo.is_dir():
+        raise AgentServiceError(Code.NOT_FOUND, "저장소 폴더가 없습니다. 옮겼거나 지웠는지 확인하세요.", details=[ErrorDetail("source_path", "existing directory", str(repo))], http_status=404)
+    try:
+        proc = subprocess.run([*GIT_SAFE, "-C", str(repo), *args], input=input_bytes, capture_output=True, env=env, timeout=60)
+    except subprocess.TimeoutExpired as exc:
+        raise AgentServiceError(Code.RESOURCE_LIMIT, "Git 조회가 60초 안에 끝나지 않았습니다.", retryable=True, http_status=504) from exc
     if proc.returncode != 0:
         raise AgentServiceError(Code.VALIDATION_FAILED, "Git 조회 실패: " + proc.stderr.decode(errors="replace").strip()[:200], http_status=400)
     return proc.stdout
 
 
 def validate_repository_path(raw: str, forbidden_roots: list[Path]) -> Path:
+    if "\0" in raw:
+        raise AgentServiceError(Code.VALIDATION_FAILED, "저장소 경로에 쓸 수 없는 문자가 있습니다.")
     p = Path(raw).expanduser()
     if not p.is_absolute():
         raise AgentServiceError(Code.VALIDATION_FAILED, "저장소 경로는 절대 경로여야 합니다.", details=[ErrorDetail("source_path", "absolute path", raw)])
@@ -88,7 +95,13 @@ def validate_repository_path(raw: str, forbidden_roots: list[Path]) -> Path:
     for root in forbidden_roots:
         if real == root or root in real.parents:
             raise AgentServiceError(Code.VALIDATION_FAILED, "상태 폴더 안은 저장소로 등록할 수 없습니다.", http_status=403)
-    top = _git(real, "rev-parse", "--show-toplevel").decode().strip()
+    try:
+        top = _git(real, "rev-parse", "--show-toplevel").decode().strip()
+    except AgentServiceError as exc:
+        if "not a git repository" in exc.message:
+            raise AgentServiceError(Code.VALIDATION_FAILED, "Git 저장소가 아닙니다. `git init` 후 첫 커밋을 만든 폴더를 지정하세요.",
+                                    details=[ErrorDetail("source_path", "git repository", str(real))]) from exc
+        raise
     if Path(top).resolve() != real:
         raise AgentServiceError(Code.VALIDATION_FAILED, "Git 저장소의 최상위 폴더를 지정하세요.", details=[ErrorDetail("source_path", top, str(real))])
     return real
@@ -97,7 +110,13 @@ def validate_repository_path(raw: str, forbidden_roots: list[Path]) -> Path:
 def resolve_commit(repo: Path, revision: str) -> str:
     if not REVISION_RE.match(revision) or ".." in revision:
         raise AgentServiceError(Code.VALIDATION_FAILED, "허용되지 않는 revision 형식입니다.", details=[ErrorDetail("revision", "branch/tag/commit", revision)])
-    return _git(repo, "rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}").decode().strip()
+    try:
+        return _git(repo, "rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}").decode().strip()
+    except AgentServiceError as exc:
+        if exc.code != Code.VALIDATION_FAILED:
+            raise
+        raise AgentServiceError(Code.VALIDATION_FAILED, "그런 커밋·브랜치·태그가 없습니다. 저장소에 커밋이 있는지도 확인하세요.",
+                                details=[ErrorDetail("revision", "existing commit", revision)]) from exc
 
 
 def check_path(path: str) -> str | None:
@@ -198,6 +217,9 @@ def extract(repo: Path, commit: str, limits: Limits, blob_root: Path) -> Extract
 
     candidates: list[tuple[str, str, str]] = []
     for mode, otype, oid, path in sorted(entries, key=lambda e: e[3]):
+        if any("\udc80" <= c <= "\udcff" for c in path):   # file name bytes that are not UTF-8 cannot be stored or shown
+            ex.excluded.append({"path": path.encode("utf-8", "surrogateescape").decode("utf-8", "replace"), "reason": "not_utf8"})
+            continue
         bad = check_path(path)
         if bad:
             raise AgentServiceError(Code.VALIDATION_FAILED, "스냅샷 밖을 가리키는 경로가 있습니다.", details=[ErrorDetail("path", "relative path inside tree", f"{bad}:{path[:120]}")])

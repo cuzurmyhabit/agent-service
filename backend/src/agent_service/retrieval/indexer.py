@@ -19,7 +19,7 @@ from agent_service.retrieval.chunker import chunk_file, normalize_symbol, search
 from agent_service.retrieval.embedding import (
     DIMENSIONS,
     E5Embedder,
-    passage_input,
+    fit_passage,
     pipeline_spec,
 )
 from agent_service.retrieval.snapshot import read_blob
@@ -44,7 +44,7 @@ async def index_snapshot(conn: AsyncConnection, snapshot_id: str, emb: E5Embedde
     for sv in sources:
         text = read_blob(blob_root, sv["content_hash"]).decode("utf-8")
         for ch in chunk_file(sv["path"], sv["kind"], text, emb.count_tokens):
-            inp = passage_input(ch.path, ch.symbol, ch.body)
+            inp = fit_passage(ch.path, ch.symbol, ch.body, emb.count_tokens)
             pending.append((sv, ch, inp, sha256_hex(inp.encode())))
     if len(pending) > max_chunks:
         raise AgentServiceError(Code.RESOURCE_LIMIT, "색인 청크 수가 제한을 넘습니다.", details=[ErrorDetail("chunks", f"<= {max_chunks}", str(len(pending)))])

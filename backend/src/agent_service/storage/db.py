@@ -77,6 +77,28 @@ def check_readiness(settings: Settings, dsn: str | None = None) -> DbReadiness:
     return r
 
 
+WORKER_APP = "agent-service-worker"
+
+
+@dataclass
+class Activity:
+    worker_running: bool
+    active_job_id: str | None
+
+
+def read_activity(settings: Settings) -> Activity | None:
+    """Is a worker connected, and which job does it hold? None when the database cannot say.
+    The worker polls the queue every second, so it always has a connection with its application name."""
+    try:
+        with psycopg.connect(settings.env_dsn("app") or "", connect_timeout=settings.database.connect_timeout_seconds, autocommit=True) as conn:
+            worker = conn.execute("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name=%s)",
+                                  (WORKER_APP,)).fetchone()[0]
+            job = conn.execute("SELECT id::text FROM app.jobs WHERE status='running' AND lease_expires_at > now() ORDER BY updated_at DESC LIMIT 1").fetchone()
+    except psycopg.Error:
+        return None
+    return Activity(worker, job[0] if job else None)
+
+
 async def configure_app_connection(conn: psycopg.AsyncConnection) -> None:
     from pgvector.psycopg import register_vector_async
 
@@ -87,7 +109,7 @@ async def configure_checkpoint_connection(conn: psycopg.AsyncConnection) -> None
     await conn.execute("SET search_path = langgraph")
 
 
-def make_app_pool(settings: Settings, max_size: int, dsn: str | None = None):
+def make_app_pool(settings: Settings, max_size: int, dsn: str | None = None, app_name: str = "agent-service-api"):
     from psycopg_pool import AsyncConnectionPool
 
     return AsyncConnectionPool(
@@ -98,7 +120,7 @@ def make_app_pool(settings: Settings, max_size: int, dsn: str | None = None):
         configure=configure_app_connection,
         # no server-side prepared statements: an additive migration (new column) would otherwise make
         # every cached `SELECT *` plan fail with "cached plan must not change result type" until restart
-        kwargs={"options": f"-c statement_timeout={settings.database.statement_timeout_ms}", "prepare_threshold": None},
+        kwargs={"options": f"-c statement_timeout={settings.database.statement_timeout_ms}", "prepare_threshold": None, "application_name": app_name},
     )
 
 

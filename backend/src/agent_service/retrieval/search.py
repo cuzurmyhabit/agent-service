@@ -10,6 +10,7 @@ in every candidate query, never filtered afterwards. Korean morphology is NOT pr
 
 from __future__ import annotations
 
+import asyncio
 import re
 from dataclasses import dataclass
 
@@ -73,7 +74,7 @@ async def search(conn: AsyncConnection, snapshot_id: str, query: str, emb: E5Emb
         (query, snapshot_id, fp, keyword_n),
     )).fetchall()
 
-    qvec = emb.embed_queries([query])[0]
+    qvec = (await asyncio.to_thread(emb.embed_queries, [query]))[0]   # CPU work: keep the event loop responsive
     if len(qvec) != DIMENSIONS:
         raise AgentServiceError(Code.MODEL_PROTOCOL_INVALID, "질의 벡터 차원이 384가 아닙니다.")
     sem = await (await cur.execute(

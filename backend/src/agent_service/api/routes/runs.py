@@ -12,21 +12,20 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 from typing import Annotated
 
 from fastapi import APIRouter, Header, Query, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from agent_service.api.routes.sources import IdemKey, _ctx, _uuid
 from agent_service.core.errors import AgentServiceError, Code, ErrorDetail
+from agent_service.core.text import is_node_id
 from agent_service.storage import runs, store
 from agent_service.system.health import model_status
 
 router = APIRouter()
-TEST_ID = re.compile(r"^[\w./-]+\.py::[\w\[\]./-]+$")
 SSE_POLL_SECONDS = 0.5
 SSE_PING_SECONDS = 15.0
 
@@ -84,7 +83,7 @@ async def create_run(body: FailureInput, request: Request, idem: IdemKey):
                                       details=[ErrorDetail("snapshot.index_status", "ready", snap["index_status"])])
             tests = {s["path"] for s in await store.snapshot_sources(conn, snapshot_id) if s["kind"] == "test"}
             for t in body.test_ids:
-                if not TEST_ID.match(t) or t.split("::", 1)[0] not in tests:
+                if not is_node_id(t) or t.split("::", 1)[0] not in tests:
                     raise AgentServiceError(Code.VALIDATION_FAILED, "스냅샷에 없는 테스트 ID입니다.", http_status=422,
                                           details=[ErrorDetail("test_ids", "path::name of a test file in the snapshot", t[:120])])
             run = await runs.insert_run(conn, snapshot_id, body.log_text, body.test_profile_id, list(dict.fromkeys(body.test_ids)))
@@ -140,6 +139,8 @@ async def cancel_run(run_id: str, body: RevisionRequest, request: Request, idem:
             # Nothing is executing: cancel pending jobs and finish now. Live approvals can no longer be used.
             await conn.execute("UPDATE app.jobs SET status='cancelled', updated_at=now() WHERE run_id=%s AND status='queued'", (run_id,))
             await conn.execute("UPDATE app.approvals SET status='stale' WHERE run_id=%s AND status='approved'", (run_id,))
+            # a comparison whose job was just cancelled would otherwise look planned forever
+            await conn.execute("UPDATE app.experiments SET status='cancelled', updated_at=now() WHERE run_id=%s AND status IN ('planned','queued')", (run_id,))
             await runs.update_run(conn, run_id, status="cancelled", phase="cancelled", pending_question=None)
             await runs.emit(conn, run_id, "run.finished", "취소됨", reason_code="cancelled")
         elif run["status"] != "cancelling":
@@ -191,7 +192,9 @@ async def stream_events(run_id: str, request: Request, after: int | None = Query
     run_id = _uuid(run_id, "run_id")
     async with ctx.app_pool.connection() as conn:
         await runs.get_run(conn, run_id)
-    start = _after(last_event_id, after)
+        start = _after(last_event_id, after)
+        if await runs.is_settled(conn, run_id) and not await runs.events_after(conn, run_id, start):
+            return Response(status_code=204)   # nothing more will come: 204 is how SSE tells a browser to stop reconnecting
 
     async def gen():
         last, idle = start, 0.0
@@ -200,16 +203,17 @@ async def stream_events(run_id: str, request: Request, after: int | None = Query
             if await request.is_disconnected():
                 return  # the run keeps going; the client reconnects with Last-Event-ID
             async with ctx.app_pool.connection() as conn:
+                # read "is anything still running" before the events: a job writes its last event before it ends
+                done = await runs.is_settled(conn, run_id)
                 evs = await runs.events_after(conn, run_id, last)
-                status = (await runs.get_run(conn, run_id))["status"] if not evs else None
             for e in evs:
                 last = e["seq"]
                 yield f"id: {e['event_id']}\ndata: {json.dumps(runs.event_out(e), ensure_ascii=False)}\n\n"
             if evs:
                 idle = 0.0
                 continue
-            if status in runs.TERMINAL:
-                return
+            if done:
+                return   # the client reconnects once with Last-Event-ID and gets the 204 above
             await asyncio.sleep(SSE_POLL_SECONDS)
             idle += SSE_POLL_SECONDS
             if idle >= SSE_PING_SECONDS:

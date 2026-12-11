@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from agent_service.core.errors import AgentServiceError, Code, ErrorDetail
+from agent_service.core.text import split_lines
 from agent_service.retrieval import search as search_mod
 from agent_service.retrieval.snapshot import (
     Limits,
@@ -69,7 +70,10 @@ async def create_repository(body: RepositoryCreate, request: Request, idem: Idem
             existing = await store.find_repository_by_path(conn, str(path))
             if existing:
                 raise AgentServiceError(Code.REVISION_MISMATCH, "이미 등록된 저장소입니다.", details=[ErrorDetail("source_path", "new path", str(path))], http_status=409)
-            out = store.repository_out(await store.insert_repository(conn, body.display_name, str(path)))
+            try:
+                out = store.repository_out(await store.insert_repository(conn, body.display_name, str(path)))
+            except UniqueViolation as exc:   # two requests at once
+                raise AgentServiceError(Code.REVISION_MISMATCH, "이미 등록된 저장소입니다.", http_status=409) from exc
             await store.receipt_store(conn, "repositories", idem, req, 201, out)
     return JSONResponse(out, status_code=201)
 
@@ -175,7 +179,7 @@ async def source_content(source_id: str, request: Request, start_line: int | Non
     if s > e or s > total:
         raise AgentServiceError(Code.VALIDATION_FAILED, "줄 범위가 자료 밖입니다.", details=[ErrorDetail("start_line", f"1..{total}", str(s))], http_status=400)
     e2 = min(e, total, s + MAX_CONTENT_LINES - 1)
-    lines = read_blob(ctx.blob_root, sv["content_hash"]).decode("utf-8").splitlines()
+    lines = split_lines(read_blob(ctx.blob_root, sv["content_hash"]).decode("utf-8"))
     return {"source": store.source_out(sv), "start_line": s, "end_line": e2, "text": "\n".join(lines[s - 1 : e2]), "truncated": e2 < min(e, total) or (end_line is None and e2 < total)}  # EOF is not truncation; only the line cap is
 
 
