@@ -32,7 +32,7 @@ from agent_service.agent.investigation import (
     _once,
     _phase,
 )
-from agent_service.core.errors import AgentServiceError, Code
+from agent_service.core.errors import AgentServiceError, Code, ErrorDetail
 from agent_service.core.hashing import canonical_hash, sha256_hex
 from agent_service.domain import patches as P
 from agent_service.execution import source_repo
@@ -145,6 +145,13 @@ def make_nodes(deps: Deps):
             src, before = aliases[e.source_alias]
             try:
                 res = P.apply_edits(src["path"], before, e.edits, limits)
+                if P.same_behaviour(before, res.after):
+                    raise AgentServiceError(Code.VALIDATION_FAILED, "동작이 바뀌지 않는 수정입니다(괄호·주석·줄바꿈만 다름).", http_status=422,
+                                            details=[ErrorDetail("new_text", "different program", "기대값과 실제값이 달라진 이유가 되는 연산자·상수·조건·호출 자체를 바꿔야 합니다")])
+                for old in await PS.run_patches(conn, run_id):   # at temperature 0 the same edit comes back: do not test it twice
+                    if old["path"] == src["path"] and P.same_behaviour(_after_text(deps, old), res.after):
+                        raise AgentServiceError(Code.VALIDATION_FAILED, f"수정안 #{old['candidate']}과 같은 수정이며 이미 격리 검증에 실패했습니다.", http_status=422,
+                                                details=[ErrorDetail("new_text", "different edit", P.changed_lines_text(res.diff))])
             except AgentServiceError as exc:
                 detail = "; ".join(f"{d.field}: {d.actual}" + (f" ({d.expected})" if d.field == "old_text_line" else "") for d in exc.details)
                 await _phase(conn, run_id, "propose_edit", f"수정안 #{rnd} 거절 ({exc.code}): {exc.message} {detail}"[:1000])
@@ -288,6 +295,7 @@ def make_nodes(deps: Deps):
         if not r["passed"]:
             errs = (execs.get("validate_patch") or {}).get("error_lines") or []
             fb.append(f"수정안 #{state.get('patch_round', 1)} 검증 실패: " + "; ".join(r["reasons"])[:200]
+                      + f" | 시도한 수정(다시 내지 말 것): {P.changed_lines_text(patch['diff'])}"
                       + (" | 수정 후 테스트 오류: " + " / ".join(e[:160] for e in errs) if errs else ""))
         return {"patch_valid": r["passed"], "patch_feedback": fb}
 

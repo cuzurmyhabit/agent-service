@@ -17,6 +17,7 @@ a crash therefore returns the stored result instead of calling the model or tool
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -60,6 +61,8 @@ class State(TypedDict, total=False):
     pending: dict | None
     stop_reason: str | None
     repro_done: list[str]
+    reproduced: bool    # an isolated run showed the reported failure
+    rechecked: bool     # reproduction tried after a first "insufficient evidence"
     diagnosis: dict | None
     patch_round: int
     patch_id: str | None
@@ -174,7 +177,7 @@ def build_graph(deps: Deps, checkpointer=None):
         await _once(deps, run_id, "prepare", "tool", "prepare", {}, _noop, commit)
         return {"step": state.get("step", 0), "model_calls": state.get("model_calls", 0), "invalid_streak": 0, "stale": 0,
                 "notes": state.get("notes", []), "user_inputs": state.get("user_inputs", []), "pending": None, "stop_reason": None,
-                "repro_done": [], "diagnosis": None, "patch_round": 0, "patch_id": None, "patch_valid": False, "patch_feedback": [],
+                "repro_done": [], "reproduced": False, "rechecked": False, "diagnosis": None, "patch_round": 0, "patch_id": None, "patch_valid": False, "patch_feedback": [],
                 "approval": None, "apply_outcome": None}
 
     async def retrieve(state: State) -> State:
@@ -186,7 +189,7 @@ def build_graph(deps: Deps, checkpointer=None):
         query = query or log.strip()[:300]
 
         async def compute():
-            emb = deps.embedder()
+            emb = await asyncio.to_thread(deps.embedder)   # a first load takes seconds: keep cancel and lease polling alive
             async with deps.pool.connection() as conn:
                 # Definitions of the functions the failing assertion calls (exact symbol match), then the log query.
                 found = []
@@ -265,22 +268,29 @@ def build_graph(deps: Deps, checkpointer=None):
             allowed.discard("run_repro")
         if set(state.get("repro_done", [])) >= set(run["test_ids"] or ctxb.failing_tests(log)):
             allowed.discard("run_repro")  # same tests already reproduced in this run
-        if len(state["user_inputs"]) >= 2:
+        # Ask a person only for what this installation cannot find out. Once the failure reproduces in isolation, code, tests
+        # and environment are all here; before trying, a question about the code would just stop the run.
+        tried = bool(state.get("repro_done"))
+        can_repro = "run_repro" in allowed or tried
+        if len(state["user_inputs"]) >= 2 or state.get("reproduced") or (can_repro and not tried):
             allowed.discard("request_input")
-        stale_note = ""
+        if tried is False and can_repro and state.get("stale", 0) >= 1:
+            allowed = {"run_repro"}   # reading again brought nothing: run the failing test before anything else
+        stale_note = "\n직전 행동의 결과는 이미 가진 근거와 같았습니다. 같은 검색이나 같은 구간을 되풀이하지 말고 다른 행동을 고르세요." if state.get("stale", 0) == 1 else ""
         if state.get("stale", 0) >= 2:  # loop guard: searching again has stopped producing evidence
             allowed.discard("search_context")
             stale_note = "\n최근 두 행동이 새 근거를 만들지 못해 이번에는 search_context를 쓸 수 없습니다."
         if state.get("stale", 0) >= 3:  # reading again did not help either: conclude or ask
             allowed.discard("read_source")
-            stale_note = "\n최근 세 행동이 새 근거를 만들지 못했습니다. 지금 근거로 finish 하거나 request_input으로 필요한 정보를 물으세요."
+            stale_note = "\n최근 세 행동이 새 근거를 만들지 못했습니다. 지금 근거로 finish " + ("하거나 request_input으로 필요한 정보를 물으세요." if "request_input" in allowed else "하세요.")
         aliases = {a: AliasEntry(alias=a, kind="source", entity_id=str(x["id"]), line_count=x["line_count"]) for a, x in srcs.items()}
         aliases |= {e["alias"]: AliasEntry(alias=e["alias"], kind="evidence", entity_id=str(e["id"])) for e in ev}
         aliases |= {h["alias"]: AliasEntry(alias=h["alias"], kind="hypothesis", entity_id=str(h["id"])) for h in hy}
         scope = CallScope(allowed_actions=frozenset(allowed), aliases=aliases, known_test_ids=frozenset(run["test_ids"] or ctxb.failing_tests(log)))
         ci = _context_input(run, ev, hy, log, state, [(a, x["path"], x["line_count"]) for a, x in srcs.items()], max_actions - step)
         guide = action_guide(scope) + "\n원본 파일 별칭: " + ", ".join(f"{a}={x['path']}({x['line_count']}줄)" for a, x in srcs.items()) + stale_note
-        built = ctxb.build(ci, guide, "다음 행동 하나를 고르세요. 근거가 충분하면 finish, 필요한 정보가 로그·원본에 없으면 request_input을 고릅니다.",
+        built = ctxb.build(ci, guide, "다음 행동 하나를 고르세요. 코드·설정·테스트 결과는 묻지 말고 허용된 행동으로 직접 확인합니다. 근거가 충분하면 finish"
+                           + (", 로그·원본·재현으로 알 수 없는 외부 환경 정보가 꼭 필요하면 request_input을 고릅니다." if "request_input" in allowed else "를 고릅니다."),
                            deps.count_tokens, target)
         key = f"decide:{step}"
 
@@ -316,6 +326,35 @@ def build_graph(deps: Deps, checkpointer=None):
             return "decide"
         return {"finish": "diagnose", "request_input": "await_input"}.get(p["action"], "execute")
 
+    def _repro(run: dict, log: str, ids: list[str]):
+        """Compute and commit functions of one isolated reproduction (the `run_repro` action and the recheck use it)."""
+        tz, from_log = ctxb.env_timezone(log, list(s.comparison.timezones))
+
+        async def compute():
+            from agent_service.execution.docker_runner import TestRequest
+            from agent_service.execution.workspace import discard, materialize
+
+            async with deps.pool.connection() as conn:
+                ws, tree = await materialize(conn, str(run["snapshot_id"]), deps.blob_root, s.data_dir / "work")
+            try:
+                return await deps.executor.run(TestRequest(str(run["id"]), "repro", ws.resolve(), str(run["snapshot_id"]), tree, ids, tz))
+            finally:
+                discard(ws)
+
+        async def commit(conn, res):
+            from agent_service.storage import patches as PS
+
+            x = await PS.insert_execution(conn, str(run["id"]), "repro", res)
+            failed = [t for t in ids if res.results.get(t) in ("FAILED", "ERROR")]
+            fake = " [가짜 실행기]" if res.executor == "fake" else ""
+            msg = f"재현 (TZ={tz}{'' if from_log else ', 로그에 시간대 없음'}): {len(failed)}/{len(ids)} 실패 · {res.outcome}{fake}"
+            await runs.update_run(conn, str(run["id"]), phase="execute")
+            await runs.emit(conn, str(run["id"]), "experiment.completed", msg, reason_code="repro", entity_refs=[x["id"]])
+            # an ERROR may only be a package this runner does not have, so it is not called a reproduction
+            return {"new": [], "reused": [], "repro": msg, "reproduced": any(res.results.get(t) == "FAILED" for t in ids)}
+
+        return compute, commit
+
     async def execute(state: State) -> State:
         run_id, step, p = state["run_id"], state["step"], state["pending"]
         run, _, _, log = await _load(deps, run_id)
@@ -323,7 +362,7 @@ def build_graph(deps: Deps, checkpointer=None):
 
         if p["action"] == "search_context":
             async def compute():
-                emb = deps.embedder()
+                emb = await asyncio.to_thread(deps.embedder)   # a first load takes seconds: keep cancel and lease polling alive
                 async with deps.pool.connection() as conn:
                     return await registry.find(conn, str(run["snapshot_id"]), p["query"], emb, s, limit=4)
 
@@ -332,30 +371,7 @@ def build_graph(deps: Deps, checkpointer=None):
                 return await registry.commit_ranges(conn, run_id, found, "search", registry.SEARCH_NEW_EVIDENCE)
             what = f"검색 '{p['query'][:60]}'"
         elif p["action"] == "run_repro":
-            tz, from_log = ctxb.env_timezone(log, list(s.comparison.timezones))
-            ids = list(p["test_ids"])
-
-            async def compute():
-                from agent_service.execution.docker_runner import TestRequest
-                from agent_service.execution.workspace import discard, materialize
-
-                async with deps.pool.connection() as conn:
-                    ws, tree = await materialize(conn, str(run["snapshot_id"]), deps.blob_root, s.data_dir / "work")
-                try:
-                    return await deps.executor.run(TestRequest(run_id, "repro", ws.resolve(), str(run["snapshot_id"]), tree, ids, tz))
-                finally:
-                    discard(ws)
-
-            async def commit(conn, res):
-                from agent_service.storage import patches as PS
-
-                x = await PS.insert_execution(conn, run_id, "repro", res)
-                failed = [t for t in ids if res.results.get(t) in ("FAILED", "ERROR")]
-                fake = " [가짜 실행기]" if res.executor == "fake" else ""
-                msg = f"재현 (TZ={tz}{'' if from_log else ', 로그에 시간대 없음'}): {len(failed)}/{len(ids)} 실패 · {res.outcome}{fake}"
-                await _phase(conn, run_id, "execute", msg)
-                await runs.emit(conn, run_id, "experiment.completed", msg, reason_code="repro", entity_refs=[x["id"]])
-                return {"new": [], "reused": [], "repro": msg}
+            compute, commit = _repro(run, log, list(p["test_ids"]))
             what = "격리 재현"
         else:  # read_source
             res = p["resolved"]
@@ -373,6 +389,7 @@ def build_graph(deps: Deps, checkpointer=None):
                         compute, commit)
         if "repro" in r:
             return {"step": step + 1, "pending": None, "stale": 0, "repro_done": list(state.get("repro_done", [])) + list(p["test_ids"]),
+                    "reproduced": bool(state.get("reproduced") or r.get("reproduced")),
                     "notes": state["notes"] + [r["repro"]]}
         got = ", ".join(r["new"]) or ("새 근거 없음 (이미 있는 근거: " + ", ".join(r["reused"]) + ")" if r["reused"] else "결과 없음")
         stale = 0 if r["new"] else state.get("stale", 0) + 1
@@ -399,14 +416,16 @@ def build_graph(deps: Deps, checkpointer=None):
         run, ev, hy, log = await _load(deps, run_id)
         ev_alias = [e["alias"] for e in ev]
         h_alias = [h["alias"] for h in hy]
-        key = "finalize"  # ledger key of the diagnosis call
+        key = "finalize" if not state.get("rechecked") else "finalize:2"  # ledger key of the diagnosis call
         can_call = state["model_calls"] < max_calls
         built = None
         if can_call:
             ci = _context_input(run, ev, hy, log, state)
             built = ctxb.build(ci, "", ("조사 결과를 정리하세요. likely_cause는 확정 판정이 아니라 '실험 전 원인 후보'입니다. 실패한 기대값과 그 값을 만드는 코드 줄이 근거에 함께 있으면 "
                                "likely_cause를 고르고 주요 가설과 그 코드·테스트 근거 별칭을 적습니다. 실패한 테스트나 관련 코드를 근거에서 찾지 못했을 때만 "
-                               "insufficient_evidence와 부족한 정보를 적습니다. 재현·비교 실험이 없다는 이유만으로 근거 부족이라 하지 않습니다."),
+                               "insufficient_evidence와 부족한 정보를 적습니다. 재현·비교 실험이 없다는 이유만으로 근거 부족이라 하지 않습니다."
+                               + (" 보고된 실패는 격리 환경에서 이 저장소 코드만으로 재현되었습니다. 따라서 실패를 만드는 코드는 저장소 안에 있습니다." if state.get("reproduced") else "")
+                               + (" 앞선 판단은 근거 부족이었습니다. 부족하다고 한 코드가 위 근거에 이미 실려 있는지 먼저 다시 읽고 판단하세요." if state.get("rechecked") else "")),
                                deps.count_tokens, target)
 
         async def compute():
@@ -434,8 +453,26 @@ def build_graph(deps: Deps, checkpointer=None):
         r = await _once(deps, run_id, key, "model", "finalize", {"messages": built.messages if built else None}, compute, commit)
         return {"diagnosis": r["diagnosis"], "model_calls": state["model_calls"] + r.get("attempts", 0)}
 
+    async def recheck(state: State) -> State:
+        """Before an investigation ends without a cause: does the failure reproduce here at all? The small model often
+        finishes without trying. The result is a fact for a second verdict, or for the report when it does not reproduce."""
+        run_id = state["run_id"]
+        run, _, _, log = await _load(deps, run_id)
+        ids = (list(run["test_ids"]) or ctxb.failing_tests(log))[:20]
+        compute, commit = _repro(run, log, ids)
+        r = await _once(deps, run_id, "recheck", "tool", "run_repro", {"test_ids": ids}, compute, commit)
+        return {"rechecked": True, "repro_done": ids, "reproduced": r["reproduced"], "notes": state["notes"] + [r["repro"]]}
+
+    async def route_recheck(state: State) -> str:
+        return "diagnose" if state.get("reproduced") and state["model_calls"] < max_calls else "finalize"
+
     async def route_diagnosis(state: State) -> str:
         diag = state.get("diagnosis") or {}
+        if (deps.executor is not None and diag.get("verdict") == "insufficient_evidence" and not state.get("rechecked")
+                and not state.get("repro_done")):
+            run, _, _, log = await _load(deps, state["run_id"])
+            if run["test_ids"] or ctxb.failing_tests(log):
+                return "recheck"
         if deps.executor is None or diag.get("verdict") != "likely_cause" or state["model_calls"] >= max_calls:
             return "finalize"
         run, ev, _, _ = await _load(deps, state["run_id"])
@@ -472,6 +509,12 @@ def build_graph(deps: Deps, checkpointer=None):
             from agent_service.storage import patches as PS
 
             patch_lines = await _patch_section(conn, run_id, state)
+            refused = [f for f in state.get("patch_feedback", []) if " 거절: " in f]
+            if refused:   # otherwise the report would not say why there is no (or a later) candidate
+                patch_lines += [f"제안 {len(refused)}개는 서버 검사에서 거절되어 실행하지 않음:", *(f"  - {f[:220]}" for f in refused[-3:])]
+            if state.get("repro_done") and not patch_lines:
+                patch_lines = ["격리 재현: " + ("보고된 실패가 이 저장소에서 재현됨" if state.get("reproduced") else
+                                                "보고된 실패가 이 환경에서는 재현되지 않음 — CI의 패키지 버전·환경 변수·외부 서비스를 확인하세요")]
             report = render_report(diag, model_id=deps.model.model_id, is_fake=deps.model.is_fake,
                                    evidence={e["alias"]: f"{e['path']}:{e['start_line']}-{e['end_line']}" for e in ev},
                                    hypotheses={h["alias"]: h["label"] for h in hy}, stop_reason=stop, patch_lines=patch_lines)
@@ -502,7 +545,7 @@ def build_graph(deps: Deps, checkpointer=None):
 
     g = StateGraph(State)
     for name, fn in [("prepare", prepare), ("retrieve", retrieve), ("hypothesize", hypothesize), ("decide", decide), ("execute", execute),
-                     ("observe", observe), ("await_input", await_input), ("diagnose", diagnose), ("propose_edit", propose_edit),
+                     ("observe", observe), ("await_input", await_input), ("diagnose", diagnose), ("recheck", recheck), ("propose_edit", propose_edit),
                      ("validate_edit", validate_edit), ("review_report", review_report), ("await_approval", await_approval),
                      ("apply_edit", apply_edit), ("rebase_edit", rebase_edit), ("finalize", finalize)]:
         g.add_node(name, fn)
@@ -512,7 +555,8 @@ def build_graph(deps: Deps, checkpointer=None):
     g.add_edge("retrieve", "hypothesize")
     g.add_edge("hypothesize", "decide")
     g.add_conditional_edges("decide", route_decision, ["execute", "await_input", "diagnose", "decide"])
-    g.add_conditional_edges("diagnose", route_diagnosis, ["propose_edit", "finalize"])
+    g.add_conditional_edges("diagnose", route_diagnosis, ["propose_edit", "recheck", "finalize"])
+    g.add_conditional_edges("recheck", route_recheck, ["diagnose", "finalize"])
     g.add_conditional_edges("propose_edit", route_edit, ["validate_edit", "propose_edit", "finalize"])
     g.add_conditional_edges("validate_edit", route_validation, ["review_report", "propose_edit", "finalize"])
     g.add_edge("review_report", "await_approval")

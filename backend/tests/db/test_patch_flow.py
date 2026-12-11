@@ -18,7 +18,7 @@ from agent_service.core.contracts import validate
 from agent_service.execution.fake_executor import FakeExecutor
 from agent_service.agent import patching
 from agent_service.llm.fake import FakeModel
-from test_runs import DIAG_OK, HYP, LOG, SAMPLES, client, d, drain, key, ledger, sql  # noqa: F401  (client fixture)
+from test_runs import DIAG_NO, DIAG_OK, HYP, LOG, SAMPLES, client, d, drain, key, ledger, sql  # noqa: F401  (client fixture)
 
 TESTS = ["tests/test_report.py::test_daily_cutoff", "tests/test_report.py::test_buckets_group_by_utc_day"]
 OLD = "from datetime import date, datetime\n\n\ndef report_date(epoch_seconds: int) -> date:\n"
@@ -289,8 +289,8 @@ def test_validation_failure_tries_every_candidate_then_reports(client, repo):
     from agent_service.core.config import get_settings
 
     n = get_settings().execution.max_patch_candidates
-    weak = edit(FIX_OLD, "    return datetime.fromtimestamp(epoch_seconds).date()  # unchanged behaviour")
-    run, ex = start(client, repo, [HYP, d(action="finish"), DIAG_OK, *[weak] * n])
+    weak = [edit(FIX_OLD, f"    return datetime.fromtimestamp(epoch_seconds + {i}).date()") for i in range(1, n + 1)]   # each one different, all wrong
+    run, ex = start(client, repo, [HYP, d(action="finish"), DIAG_OK, *weak])
     dt = detail(client, run["id"])
     assert dt["run"]["status"] == "completed" and [p["status"] for p in dt["patches"]] == ["validation_failed"] * n
     assert "수정 후에도 통과하지 않은 테스트" in dt["run"]["report_text"] and "원본은 바뀌지 않았습니다" in dt["run"]["report_text"]
@@ -360,3 +360,59 @@ def test_unchanged_edit_from_the_model_is_a_refused_candidate_not_a_failed_run(c
     assert len(ex.calls) == 4                                        # only the valid candidate ran containers
     msgs = [r[0] for r in sql("SELECT payload->>'message' FROM app.run_events WHERE run_id=%s", run["id"])]
     assert any("수정안 #1: 출력이 계약을 어겨 저장하지 않음" in m for m in msgs)
+
+
+@pytest.mark.parametrize("reproduces", [True, False])
+def test_a_person_is_asked_only_when_the_failure_does_not_reproduce(client, repo, reproduces):
+    offered = []
+
+    class Recording(ScriptFake):
+        async def generate_json(self, messages, schema):
+            if "anyOf" in schema:
+                offered.append({v["properties"]["action"]["const"] for v in schema["anyOf"]})
+            return await super().generate_json(messages, schema)
+
+    ex = FakeExecutor(tz_rule if reproduces else (lambda files, tz: {t: "PASSED" for t in TESTS}))
+    r = client.post("/api/v1/runs", json={"snapshot_id": repo["snapshot"]["id"], "log_text": LOG, "test_profile_id": "pytest_sample_v1",
+                                           "test_ids": TESTS}, headers=key())
+    last = [d(action="finish"), DIAG_OK, GOOD_EDIT] if reproduces else [d(action="request_input", question="CI 러너의 시간대는?")]
+    drain(lambda ctx: Recording.from_outputs([HYP, d(action="run_repro", test_ids=TESTS), *last]), lambda ctx: ex)
+    assert "request_input" not in offered[0] and "run_repro" in offered[0]
+    assert ("request_input" in offered[1]) is (not reproduces)
+    assert detail(client, r.json()["id"])["run"]["status"] == ("waiting_approval" if reproduces else "waiting_input")
+
+
+@pytest.mark.parametrize("reproduces", [True, False])
+def test_giving_up_without_a_reproduction_tries_it_once(client, repo, reproduces):
+    """"Insufficient evidence" without ever running the test: reproduce first, then judge again or report the fact."""
+    ex = FakeExecutor(tz_rule if reproduces else (lambda files, tz: {t: "PASSED" for t in TESTS}))
+    fake = ScriptFake.from_outputs([HYP, d(action="finish"), DIAG_NO, *([DIAG_OK, GOOD_EDIT] if reproduces else [])])
+    r = client.post("/api/v1/runs", json={"snapshot_id": repo["snapshot"]["id"], "log_text": LOG, "test_profile_id": "pytest_sample_v1",
+                                           "test_ids": TESTS}, headers=key())
+    drain(lambda ctx: fake, lambda ctx: ex)
+    run = detail(client, r.json()["id"])["run"]
+    assert [c.purpose for c in ex.calls].count("repro") == 1
+    if reproduces:
+        assert run["status"] == "waiting_approval" and "재현되었습니다" in fake.calls[3][1]["content"]
+    else:
+        assert run["status"] == "inconclusive" and "재현되지 않음" in run["report_text"]
+
+
+def test_edits_that_change_nothing_or_repeat_a_failure_are_refused_without_running_tests(client, repo):
+    """Real 8B case: the same parentheses-only edit came back three times and was tested three times."""
+    layout = edit(FIX_OLD, "    return (datetime.fromtimestamp(epoch_seconds)).date()  # 괄호")
+    wrong = edit(FIX_OLD, "    return datetime.fromtimestamp(epoch_seconds + 1).date()")
+    seen = []
+
+    def fix(msgs):
+        seen.append(msgs[1]["content"])
+        return wrong(msgs)
+
+    run, ex = start(client, repo, [HYP, d(action="finish"), DIAG_OK, layout, wrong, fix])
+    msgs = [r[0] for r in sql("SELECT payload->>'message' FROM app.run_events WHERE run_id=%s ORDER BY seq", run["id"])]
+    assert any("수정안 #1 거절" in m and "동작이 바뀌지 않는" in m for m in msgs)
+    assert any("수정안 #3 거절" in m and "수정안 #2과 같은 수정" in m for m in msgs)
+    assert len(ex.calls) == 4   # only candidate 2 ran containers
+    assert "epoch_seconds + 1" in seen[0]   # the model is told what already failed
+    report = detail(client, run["id"])["run"]["report_text"]
+    assert "서버 검사에서 거절" in report and "동작이 바뀌지 않는" in report

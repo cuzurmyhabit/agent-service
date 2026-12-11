@@ -206,6 +206,17 @@ def apply_edits(path: str, before: str, edits: list[tuple[str, str]] | tuple[tup
     return EditResult(path, before, after, diff, changed)
 
 
+def same_behaviour(a: str, b: str) -> bool:
+    """Both texts parse to the same program: only comments, parentheses or layout differ."""
+    return ast.dump(ast.parse(a)) == ast.dump(ast.parse(b))
+
+
+def changed_lines_text(diff: str, limit: int = 400) -> str:
+    """The removed and added lines of a diff, for telling the model what was already tried."""
+    rows = [ln for ln in diff.splitlines() if ln[:1] in "+-" and not ln.startswith(("+++", "---"))]
+    return " / ".join(ln[0] + " " + ln[1:].strip() for ln in rows)[:limit]
+
+
 def undefined_names(text: str) -> list[str]:
     """Names read somewhere in the module but bound nowhere in it (imports, assignments, parameters,
     defs, handlers, globals) nor builtins. Deliberately lenient (scope-insensitive): it only exists to

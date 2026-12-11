@@ -26,9 +26,11 @@ from datetime import UTC, datetime
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from psycopg_pool import PoolTimeout
 
 from agent_service.api.app import create_app
 from agent_service.core.config import BACKEND_ROOT, PROJECT_ROOT, get_settings
+from agent_service.worker.__main__ import LEASE_SECONDS
 
 from test_runs import drain, key  # tests/db is on sys.path (prepend import mode)
 
@@ -117,7 +119,14 @@ def test_corpus_cases(client, tmp_path_factory):
         r = client.post("/api/v1/runs", json={"snapshot_id": sid, "log_text": log, "test_profile_id": "pytest_sample_v1", "test_ids": ids},
                         headers=key())
         assert r.status_code == 202, r.text
-        drain(default_model, default_executor)
+        for _ in range(5):   # like worker.main(): after a short DB outage the job is reclaimed once its lease ends
+            try:
+                drain(default_model, default_executor)
+                if not q("SELECT 1 FROM app.jobs WHERE run_id=%s AND status='running'", r.json()["id"]):
+                    break
+            except (psycopg.OperationalError, PoolTimeout) as exc:
+                print(json.dumps({"db_outage": case["id"], "error": type(exc).__name__}), flush=True)
+            time.sleep(LEASE_SECONDS + 5)
         d = client.get(f"/api/v1/runs/{r.json()['id']}").json()
         run_id = d["run"]["id"]
         ev_path = {e["id"]: q("SELECT path FROM app.source_versions WHERE id=%s", e["source_version_id"])[0][0] for e in d["evidence"]}
