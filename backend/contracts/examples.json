@@ -1,0 +1,116 @@
+{
+  "description": "스키마 검증용 합성 예시다. 고정 UUID·해시는 실제 모델 digest·실행 결과가 아니다.",
+  "instances": [
+    {
+      "schema": "ActionDecision",
+      "value": {
+        "action": "search_context",
+        "target_alias": null,
+        "query": "만료 시간 테스트 실패",
+        "line_start": null,
+        "line_end": null,
+        "test_ids": [],
+        "rationale_summary": "시간 처리 코드와 개발 문서를 확인한다.",
+        "question": null
+      }
+    },
+    {
+      "schema": "ModelEditProposal",
+      "value": {
+        "source_alias": "E1",
+        "edits": [
+          {
+            "old_text": "return ttl_ms",
+            "new_text": "return ttl_ms / 1000"
+          }
+        ],
+        "rationale_summary": "밀리초를 초로 변환하는 통제된 합성 예시다."
+      }
+    },
+    {
+      "schema": "EnvironmentManifest",
+      "value": {
+        "snapshot_id": "00000000-0000-4000-8000-000000000001",
+        "source_tree_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "runner_image_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "test_profile_id": "pytest_sample_v1",
+        "command_argv": [
+          "pytest",
+          "-q"
+        ],
+        "test_ids": [
+          "tests/test_expiry.py::test_expiry"
+        ],
+        "fixed_clock_contract": "fixture_v1",
+        "fixed_clock_value": "2026-01-01T00:00:00Z",
+        "timezone": "UTC",
+        "python_version": "3.13",
+        "dependency_lock_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "network_policy": "none"
+      }
+    },
+    {
+      "schema": "ComparisonResult",
+      "value": {
+        "experiment_id": "00000000-0000-4000-8000-000000000002",
+        "comparability": "incomparable",
+        "reason_details": [
+          {
+            "field": "snapshot_id",
+            "expected": "00000000-0000-4000-8000-000000000001",
+            "actual": "00000000-0000-4000-8000-000000000003"
+          }
+        ],
+        "stable_repetitions": true,
+        "conclusion": "blocked",
+        "hypothesis_id": null
+      }
+    },
+    {
+      "schema": "ApprovalCreate",
+      "value": {
+        "decision": "approve",
+        "scope": "apply_working_tree",
+        "expected_patch_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "expected_capsule_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "expected_base_commit": "cccccccccccccccccccccccccccccccccccccccc",
+        "expected_run_revision": 10
+      }
+    },
+    {
+      "schema": "Event",
+      "value": {
+        "event_id": "00000000-0000-4000-8000-000000000004:1",
+        "run_id": "00000000-0000-4000-8000-000000000004",
+        "seq": 1,
+        "state_revision": 1,
+        "type": "run.started",
+        "timestamp": "2026-12-09T02:30:00Z",
+        "entity_refs": [],
+        "payload": {
+          "message": "합성 실행 시작 예시",
+          "entity_id": null,
+          "entity_kind": null,
+          "reason_code": null,
+          "changed_ids": []
+        }
+      }
+    },
+    {
+      "schema": "ErrorEnvelope",
+      "value": {
+        "code": "APPROVAL_STALE",
+        "message": "기준 커밋이 달라 원본 반영 승인을 다시 확인해야 합니다.",
+        "retryable": false,
+        "details": [
+          {
+            "field": "base_commit",
+            "expected": "cccccccccccccccccccccccccccccccccccccccc",
+            "actual": "dddddddddddddddddddddddddddddddddddddddd"
+          }
+        ],
+        "request_id": "00000000-0000-4000-8000-000000000005"
+      }
+    }
+  ]
+}
