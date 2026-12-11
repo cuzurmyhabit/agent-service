@@ -1,0 +1,37 @@
+# Local PostgreSQL 17 + pgvector for Agent Service.
+# Loopback 5433 only. Named volume survives `make db-down`.
+name: agent-service
+services:
+  db:
+    image: ${AGENT_SERVICE_DB_IMAGE:-pgvector/pgvector:pg17}
+    container_name: agent-service-db
+    environment:
+      POSTGRES_DB: agent_service
+      POSTGRES_USER: ${POSTGRES_ADMIN_USER:-agent_service_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?run scripts/db.sh init-env first}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    command:
+      - postgres
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - work_mem=4MB
+      - -c
+      - max_connections=20
+      - -c
+      - listen_addresses=*
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - agent_service_pgdata:/var/lib/postgresql/data
+    cpus: 1
+    mem_limit: 768m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d agent_service"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: "no"
+volumes:
+  agent_service_pgdata:
+    name: agent_service_pgdata

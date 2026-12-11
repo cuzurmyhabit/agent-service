@@ -1,0 +1,102 @@
+app:
+  host: 127.0.0.1
+  port: 8765
+  data_dir: .agent-service
+  api_prefix: /api/v1
+  allowed_hosts: [127.0.0.1, localhost]
+  allowed_origins: ["http://127.0.0.1:8765", "http://localhost:8765", "http://127.0.0.1:5173"]
+  remote_llm_enabled: false
+  external_tracing_enabled: false
+model:
+  runtime: ollama_native_macos
+  base_url: http://127.0.0.1:11435
+  source_tag: qwen3:8b-q4_K_M
+  local_alias: agent-service-qwen3:approved
+  lock_file: .agent-service/model-lock.json
+  tokenizer_local_path: .agent-service/models/qwen3-tokenizer
+  context_tokens: 4096
+  input_target_tokens: 2600
+  output_max_tokens: 1024
+  reasoning: false
+  temperature: 0
+  keep_alive: 5m
+  warm_timeout_seconds: 180
+  cold_timeout_seconds: 300
+  max_parallel_requests: 1
+  max_loaded_models: 1
+embedding:
+  model_id: intfloat/multilingual-e5-small
+  local_path: .agent-service/models/e5-small
+  device: cpu
+  local_files_only: true
+  dimensions: 384
+  max_input_tokens: 512
+  chunk_target_tokens: 220
+  chunk_max_tokens: 384
+  overlap_tokens: 32
+  batch_size: 8
+database:
+  engine: postgresql
+  image_tag: pgvector/pgvector:pg17
+  host: 127.0.0.1
+  port: 5433
+  name: agent_service
+  database_url_env: DATABASE_URL
+  checkpoint_database_url_env: CHECKPOINT_DATABASE_URL
+  migration_database_url_env: MIGRATION_DATABASE_URL
+  app_schema: app
+  retrieval_schema: rag
+  checkpoint_schema: langgraph
+  api_pool_max_size: 2
+  worker_pool_max_size: 2
+  checkpoint_pool_max_size: 2
+  connect_timeout_seconds: 5
+  statement_timeout_ms: 30000
+  container_cpus: 1
+  container_memory_bytes: 805306368
+  max_connections: 20
+  shared_buffers: 128MB
+  work_mem: 4MB
+retrieval:
+  vector_store: pgvector
+  keyword_store: postgresql_tsvector
+  text_search_config: pg_catalog.simple
+  vector_dimensions: 384
+  approximate_index_enabled: false
+  keyword_candidates: 12
+  semantic_candidates: 12
+  semantic_distance: cosine
+  rrf_k: 60
+  context_documents: 3
+  max_tracked_files: 1000
+  max_chunks: 5000
+  max_file_bytes: 1048576
+  max_source_bytes: 20971520
+execution:
+  active_workers: 1
+  concurrent_test_containers: 1
+  container_cpus: 2
+  container_memory_bytes: 3221225472
+  container_pids: 128
+  container_network: none
+  test_timeout_seconds: 120
+  active_run_timeout_seconds: 1200
+  max_model_calls: 12
+  max_actions: 8
+  max_patch_candidates: 3
+  max_changed_source_files: 1
+  max_changed_lines: 30
+  max_replacement_utf8_bytes: 2048
+  serialize_heavy_operations: true
+comparison:
+  allowed_intervention: timezone
+  timezones: [UTC, Asia/Seoul]
+  repetitions_per_arm: 3
+  require_fresh_execution: true
+approval:
+  scope: apply_working_tree
+  ttl_seconds: 900
+  require_clean_source: true
+  require_same_base_commit: true
+  auto_commit: false
+  auto_push: false

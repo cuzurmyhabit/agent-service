@@ -1,0 +1,13 @@
+{
+  "status": "resolved",
+  "postgresql": {
+    "image_tag": "pgvector/pgvector:pg17",
+    "image_digest": "sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061",
+    "platform": "linux/arm64",
+    "server_major": 17,
+    "server_version": "17.12 (Debian 17.12-1.pgdg13+1)",
+    "pgvector_extension_version": "1.0.0"
+  },
+  "verified_at": "2026-12-09T04:52:43Z",
+  "notice": "Values read from the running container by scripts/db.sh psql."
+}
