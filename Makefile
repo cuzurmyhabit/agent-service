@@ -3,7 +3,7 @@ SHELL := /bin/bash
 UV := uv run --project backend --frozen
 YARN := cd frontend && yarn
 
-.PHONY: help setup check worker samples setup-models model-up model-down model-recover dev build up down test test-db test-docker runner-image eval eval-retrieval eval-corpus eval-corpus-retrieval kapitsa-up kapitsa-down setup-kapitsa eval-corpus-kapitsa \
+.PHONY: help setup start stop check worker samples setup-models model-up model-down model-recover dev build up down test test-db test-docker runner-image eval eval-retrieval eval-corpus eval-corpus-retrieval kapitsa-up kapitsa-down setup-kapitsa eval-corpus-kapitsa \
         db-up db-migrate db-down db-backup db-restore-check
 
 help:
@@ -12,6 +12,16 @@ help:
 setup: ## 고정 의존성 설치 (uv.lock, yarn.lock)
 	uv sync --project backend --frozen
 	$(YARN) install --frozen-lockfile
+
+start: ## 평소 실행: DB → 모델 서버 → 앱을 한 번에 켬 (처음 설치를 마친 뒤)
+	@docker info >/dev/null 2>&1 || { echo "Docker가 꺼져 있습니다. Docker Desktop을 켠 뒤 다시 실행하세요." >&2; exit 1; }
+	@$(MAKE) --no-print-directory db-up
+	@$(MAKE) --no-print-directory model-up
+	@$(MAKE) --no-print-directory up
+
+stop: ## 앱·모델 서버·DB를 모두 끔 (데이터는 유지)
+	@$(MAKE) --no-print-directory down
+	@$(MAKE) --no-print-directory db-down
 
 check: ## 읽기 전용 환경 검사 (다운로드·기동 없음)
 	@$(UV) python -m agent_service.system.check

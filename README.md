@@ -69,7 +69,14 @@ make samples        # 예제 저장소 생성
 make up             # http://127.0.0.1:8765
 ```
 
-준비 상태는 `make check`, 종료는 `make down`으로 합니다. 자세한 사용법은 [docs/usage.md](docs/usage.md)에 있습니다.
+설치를 마친 뒤에는 두 명령만 쓰면 됩니다.
+
+```bash
+make start          # DB, 모델 서버, 앱을 한 번에 실행
+make stop           # 모두 종료 (데이터는 유지)
+```
+
+준비 상태는 `make check`로 확인합니다. 자세한 사용법은 [docs/usage.md](docs/usage.md)에 있습니다.
 
 ## 테스트
 
