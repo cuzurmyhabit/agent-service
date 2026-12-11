@@ -1,0 +1,271 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, errorText, newKey } from "@/shared/api/client";
+import type { Repository, SearchHit, SearchResult, Snapshot, SnapshotDetail, SourceContent } from "@/shared/api/types";
+
+export const KIND_LABEL: Record<string, string> = { code: "코드", test: "테스트", document: "문서", config: "설정", log: "로그" };
+const INDEX_LABEL: Record<Snapshot["index_status"], [string, string]> = {
+  not_indexed: ["색인 전", "idle"], queued: ["대기", "wait"], indexing: ["색인 중", "live"], ready: ["검색 가능", "ok"], failed: ["실패", "fail"],
+};
+const REASON_LABEL: Record<string, string> = {
+  secret_file: "비밀 파일", generated: "생성물", file_too_large: "1MiB 초과", unsupported_type: "지원하지 않는 형식", symlink: "심벌 링크",
+  binary: "바이너리", not_utf8: "UTF-8 아님", file_count_limit: "파일 수 제한", total_size_limit: "전체 크기 제한", submodule_or_non_blob: "하위 모듈",
+};
+const EXAMPLES = ["report_date", "보고 기준일은 UTC 자정", "timezone of the runner changes the report day", "밀리초를 초로 바꾸는 함수"];
+
+const short = (h: string, n = 7) => h.slice(0, n);
+
+function useKey() {
+  // Same key while the same intent is retried; a new key after success.
+  const ref = useRef(newKey());
+  return { key: () => ref.current, rotate: () => { ref.current = newKey(); } };
+}
+
+export interface LineRange { path: string; start_line: number; end_line: number }
+
+export function SourceViewer({ hit, content, onClose }: { hit: LineRange; content: SourceContent | null; onClose: () => void }) {
+  const lines = content?.text.split("\n") ?? [];
+  return (
+    <section className="panel viewer" aria-label="원본 보기">
+      <div className="panelhead">
+        <div style={{ minWidth: 0 }}>
+          <h2 className="mono" style={{ fontSize: 13 }}>{hit.path}<span className="dimmed">:{hit.start_line}–{hit.end_line}</span></h2>
+          {content && (
+            <span className="meta">
+              {KIND_LABEL[content.source.kind]} · 스냅샷 원본 sha256 <span className="mono">{short(content.source.content_hash, 12)}</span>
+            </span>
+          )}
+        </div>
+        <button className="iconbtn" onClick={onClose} aria-label="원본 닫기">✕</button>
+      </div>
+      {!content ? <p className="pad note">불러오는 중…</p> : (
+        <pre className="code" tabIndex={0}>
+          {lines.map((l, i) => {
+            const n = content.start_line + i;
+            const on = n >= hit.start_line && n <= hit.end_line;
+            return <div key={n} className={`ln${on ? " hl" : ""}`}><span className="no">{n}</span><span className="tx">{l || " "}</span></div>;
+          })}
+        </pre>
+      )}
+      {content?.truncated && <p className="pad note">400줄까지만 보여 줍니다.</p>}
+    </section>
+  );
+}
+
+function HitRow({ h, rank, active, onOpen }: { h: SearchHit; rank: number; active: boolean; onOpen: () => void }) {
+  const why = [
+    h.exact && "이름 정확 일치",
+    h.keyword_rank && `키워드 ${h.keyword_rank}위`,
+    h.semantic_rank && `의미 ${h.semantic_rank}위`,
+  ].filter(Boolean) as string[];
+  const preview = h.body.split("\n").filter((l) => l.trim()).slice(0, 3).join("\n");
+  return (
+    <li>
+      <button className={`hit${active ? " active" : ""}`} onClick={onOpen} aria-pressed={active}>
+        <span className="hitrank">{rank}</span>
+        <span className="hitmain">
+          <span className="hitpath"><span className="mono">{h.path}</span><span className="dimmed">:{h.start_line}–{h.end_line}</span>
+            <span className={`tag k-${h.kind}`}>{KIND_LABEL[h.kind] ?? h.kind}</span>
+            {h.symbol && <span className="sym mono">{h.symbol}</span>}
+          </span>
+          <code className="hitprev">{preview}</code>
+          <span className="why">{why.map((w) => <span key={w}>{w}</span>)}</span>
+        </span>
+      </button>
+    </li>
+  );
+}
+
+export function SourcesPage() {
+  const [repos, setRepos] = useState<Repository[]>([]);
+  const [snapId, setSnapId] = useState<string | null>(null);
+  const [detail, setDetail] = useState<SnapshotDetail | null>(null);
+  const [path, setPath] = useState("");
+  const [name, setName] = useState("");
+  const [revision, setRevision] = useState("HEAD");
+  const [q, setQ] = useState("");
+  const [result, setResult] = useState<SearchResult | null>(null);
+  const [open, setOpen] = useState<{ hit: SearchHit; content: SourceContent | null } | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [showExcluded, setShowExcluded] = useState(false);
+  const regKey = useKey(); const snapKey = useKey(); const idxKey = useKey();
+
+  const load = useCallback(async () => {
+    try {
+      const r = await api.repositories();
+      setRepos(r);
+      if (!snapId) {
+        const last = r.flatMap((x) => x.snapshots ?? []).at(-1);
+        if (last) setSnapId(last.id);
+      }
+    } catch (e) { setErr(errorText(e)); }
+  }, [snapId]);
+
+  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    if (!snapId) return;
+    api.snapshot(snapId).then(setDetail).catch((e) => setErr(errorText(e)));
+  }, [snapId]);
+
+  const repoOf = useMemo(() => repos.find((r) => r.snapshots?.some((s) => s.id === snapId)) ?? repos[0], [repos, snapId]);
+
+  async function run<T>(label: string, f: () => Promise<T>): Promise<T | undefined> {
+    setBusy(label); setErr(null);
+    try { return await f(); } catch (e) { setErr(errorText(e)); return undefined; } finally { setBusy(null); }
+  }
+
+  const register = () => run("register", async () => {
+    await api.createRepository(path.trim(), name.trim() || path.trim().split("/").filter(Boolean).at(-1) || "repo", regKey.key());
+    regKey.rotate(); setPath(""); setName(""); await load();
+  });
+
+  const snapshot = () => repoOf && run("snapshot", async () => {
+    const s = await api.createSnapshot(repoOf.id, revision.trim(), snapKey.key());
+    snapKey.rotate(); setSnapId(s.id); await load();
+  });
+
+  const index = () => snapId && run("index", async () => {
+    const job = await api.indexSnapshot(snapId, idxKey.key());
+    idxKey.rotate();
+    for (let i = 0; i < 600; i++) {
+      const j = await api.job(job.id);
+      setDetail(await api.snapshot(snapId));
+      if (j.status === "completed") break;
+      if (j.status === "failed") throw new Error(`색인 실패: ${j.error?.message ?? ""}`);
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    await load();
+  });
+
+  const search = (query = q) => snapId && query.trim() && run("search", async () => {
+    setQ(query); setOpen(null);
+    setResult(await api.search(snapId, query.trim()));
+  });
+
+  const openHit = async (hit: SearchHit) => {
+    setOpen({ hit, content: null });
+    try {
+      const start = Math.max(1, hit.start_line - 6);
+      const content = await api.source(hit.source_version_id, start, hit.end_line + 6);
+      setOpen({ hit, content });
+    } catch (e) { setErr(errorText(e)); setOpen(null); }
+  };
+
+  const status = detail ? INDEX_LABEL[detail.index_status] : null;
+  const ready = detail?.index_status === "ready";
+
+  return (
+    <div className="page wide">
+      <div className="pagehead">
+        <div>
+          <p className="eyebrow">샘플·스냅샷·로컬 검색</p>
+          <h1>고정한 커밋 안에서 근거를 찾아요</h1>
+          <p className="lede">작업 트리가 아니라 Git 커밋의 객체에서 읽은 불변 스냅샷만 검색합니다. 임베딩은 이 Mac의 CPU에서 E5-small로 만들고, 밖으로 보내지 않아요.</p>
+        </div>
+      </div>
+
+      {err && <div className="alert" role="alert"><span className="dot fail" aria-hidden /> {err}<button className="iconbtn" onClick={() => setErr(null)} aria-label="닫기">✕</button></div>}
+
+      <div className="srcgrid">
+        <aside className="stack">
+          <section className="panel">
+            <div className="panelhead"><h2>저장소</h2><span className="meta">{repos.length}개</span></div>
+            <ul className="repolist">
+              {repos.map((r) => (
+                <li key={r.id}>
+                  <div className="reponame">{r.display_name}</div>
+                  <div className="repopath mono" title={r.source_path}>{r.source_path}</div>
+                  <div className="snaps">
+                    {(r.snapshots ?? []).map((s) => (
+                      <button key={s.id} className={`snap${s.id === snapId ? " on" : ""}`} onClick={() => { setSnapId(s.id); setResult(null); setOpen(null); }}>
+                        <span className="mono">{short(s.commit)}</span>
+                        <span className={`dot ${INDEX_LABEL[s.index_status][1]}`} aria-hidden />
+                        <span>{INDEX_LABEL[s.index_status][0]}</span>
+                      </button>
+                    ))}
+                  </div>
+                </li>
+              ))}
+              {repos.length === 0 && <li className="note">아직 등록한 저장소가 없어요. 아래에서 샘플 저장소 경로를 넣어 보세요.</li>}
+            </ul>
+            <form className="form" onSubmit={(e) => { e.preventDefault(); void register(); }}>
+              <label>저장소 경로 (Git 최상위 폴더, 절대 경로)
+                <input value={path} onChange={(e) => setPath(e.target.value)} placeholder="/path/to/agent-service/samples/tz_cutoff" spellCheck={false} required />
+              </label>
+              <label>표시 이름
+                <input value={name} onChange={(e) => setName(e.target.value)} placeholder="tz_cutoff" />
+              </label>
+              <button className="btn" disabled={busy !== null || !path.trim()}>{busy === "register" ? "등록 중…" : "등록"}</button>
+            </form>
+          </section>
+
+          {repoOf && (
+            <section className="panel">
+              <div className="panelhead"><h2>스냅샷 만들기</h2><span className="meta">{repoOf.display_name}</span></div>
+              <form className="form row" onSubmit={(e) => { e.preventDefault(); void snapshot(); }}>
+                <label>revision<input className="mono" value={revision} onChange={(e) => setRevision(e.target.value)} spellCheck={false} /></label>
+                <button className="btn" disabled={busy !== null}>{busy === "snapshot" ? "고정 중…" : "고정"}</button>
+              </form>
+            </section>
+          )}
+        </aside>
+
+        <div className="stack">
+          {detail && status && (
+            <section className="panel">
+              <div className="snaphead">
+                <div>
+                  <div className="kv"><span>커밋</span><b className="mono">{short(detail.commit, 12)}</b></div>
+                  <div className="kv"><span>원본 트리</span><b className="mono">{short(detail.source_tree_hash, 12)}</b></div>
+                  <div className="kv"><span>포함</span><b>{detail.included_files}개 · {(detail.included_bytes / 1024).toFixed(1)}KB</b></div>
+                  <div className="kv"><span>제외</span><b>{detail.excluded.length}개</b></div>
+                </div>
+                <div className="snapact">
+                  <span className={`chip ${status[1] === "live" ? "wait" : status[1]}`}><span className={`dot ${status[1]}`} aria-hidden />{status[0]}</span>
+                  <button className="btn" onClick={() => void index()} disabled={busy !== null || detail.index_status === "indexing" || detail.index_status === "queued"}>
+                    {busy === "index" ? "색인 중…" : ready ? "다시 색인" : "색인"}
+                  </button>
+                </div>
+              </div>
+              {detail.excluded.length > 0 && (
+                <>
+                  <button className="collapsed" aria-expanded={showExcluded} onClick={() => setShowExcluded((v) => !v)}>
+                    제외한 파일 {detail.excluded.length}개 · 이유와 함께 기록됨<span className="chev">›</span>
+                  </button>
+                  {showExcluded && (
+                    <ul className="excluded">{detail.excluded.map((x) => <li key={x.path}><span className="mono">{x.path}</span><span className="tag">{REASON_LABEL[x.reason] ?? x.reason}</span></li>)}</ul>
+                  )}
+                </>
+              )}
+            </section>
+          )}
+
+          <section className="panel">
+            <form className="searchbar" onSubmit={(e) => { e.preventDefault(); void search(); }}>
+              <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={ready ? "한국어·영어로 질문하거나 함수 이름을 넣어 보세요" : "먼저 스냅샷을 색인하세요"}
+                disabled={!ready} aria-label="검색어" />
+              <button className="btn primary" disabled={!ready || busy !== null || !q.trim()}>{busy === "search" ? "찾는 중…" : "검색"}</button>
+            </form>
+            {ready && !result && (
+              <div className="examples">{EXAMPLES.map((x) => <button key={x} className="chip" onClick={() => void search(x)}>{x}</button>)}</div>
+            )}
+            {result && (
+              <>
+                <div className="resulthead">
+                  <span>“{result.query}” · {result.hits.length}건</span>
+                  <span className="meta">키워드(simple) + 의미(E5, 코사인) + 이름 일치 → RRF · 임베딩 지문 <span className="mono">{short(result.embedding_fingerprint, 10)}</span></span>
+                </div>
+                <ol className="hits">
+                  {result.hits.map((h, i) => <HitRow key={h.chunk_id} h={h} rank={i + 1} active={open?.hit.chunk_id === h.chunk_id} onOpen={() => void openHit(h)} />)}
+                </ol>
+                {result.hits.length === 0 && <p className="pad note">찾은 근거가 없어요. 근거가 없다는 것도 결과로 남깁니다.</p>}
+              </>
+            )}
+          </section>
+        </div>
+
+        {open && <SourceViewer hit={open.hit} content={open.content} onClose={() => setOpen(null)} />}
+      </div>
+    </div>
+  );
+}

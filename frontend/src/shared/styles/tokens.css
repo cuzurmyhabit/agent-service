@@ -1,0 +1,78 @@
+/* Agent Service design tokens. Small set on purpose:
+   neutral dark default, light theme, system fonts only (no CDN). */
+:root {
+  --font-sans: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Segoe UI", "Malgun Gothic", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+
+  --fs-11: 11px; --fs-12: 12px; --fs-13: 13px; --fs-14: 14px; --fs-16: 16px; --fs-20: 20px; --fs-26: 26px;
+  --lh: 1.5;
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 20px; --sp-6: 24px; --sp-8: 32px; --sp-10: 40px;
+  --r-sm: 6px; --r-md: 10px; --r-lg: 14px; --r-pill: 999px;
+  --topbar-h: 52px; --nav-w: 232px; --inspector-w: 380px;
+  --ease: cubic-bezier(.2, .7, .2, 1);
+  --dur: 160ms;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0b0c0e;
+  --bg-dots: #1a1d21;
+  --surface-1: #101215;
+  --surface-2: #15181c;
+  --surface-3: #1b1f24;
+  --border: #23272d;
+  --border-strong: #343a42;
+  --text: #e8eaed;
+  --text-2: #a4abb4;
+  --text-3: #6b737d;
+  --focus: #6ea8ff;
+  --select: #4c8dff;
+  --select-soft: rgba(76, 141, 255, .14);
+
+  --ok: #43b97f;   --ok-soft: rgba(67, 185, 127, .12);
+  --fail: #f06b63; --fail-soft: rgba(240, 107, 99, .12);
+  --wait: #f0a43a; --wait-soft: rgba(240, 164, 58, .13);
+  --idle: #7d858f; --idle-soft: rgba(125, 133, 143, .12);
+  --fake: #c792ea; --fake-soft: rgba(199, 146, 234, .12);
+
+  --k-evidence: #5fb0d6;
+  --k-hypothesis: #e2b04f;
+  --k-experiment: #8f9ff5;
+  --k-observation: #63c08c;
+  --k-patch: #ea8a6b;
+  --k-approval: #d5d9de;
+
+  --shadow-pop: 0 12px 32px rgba(0, 0, 0, .45), 0 0 0 1px var(--border);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f5f6f7;
+  --bg-dots: #e2e5e9;
+  --surface-1: #ffffff;
+  --surface-2: #fbfbfc;
+  --surface-3: #f1f3f5;
+  --border: #e2e5e9;
+  --border-strong: #cdd2d8;
+  --text: #111418;
+  --text-2: #4d5560;
+  --text-3: #808893;
+  --focus: #1f6feb;
+  --select: #1f6feb;
+  --select-soft: rgba(31, 111, 235, .10);
+
+  --ok: #1d8a57;   --ok-soft: rgba(29, 138, 87, .10);
+  --fail: #cf3b32; --fail-soft: rgba(207, 59, 50, .09);
+  --wait: #b86e00; --wait-soft: rgba(184, 110, 0, .10);
+  --idle: #6b737d; --idle-soft: rgba(107, 115, 125, .10);
+  --fake: #8b3fc4; --fake-soft: rgba(139, 63, 196, .09);
+
+  --k-evidence: #1f84b3;
+  --k-hypothesis: #a87410;
+  --k-experiment: #4a5fd6;
+  --k-observation: #23864f;
+  --k-patch: #c4542f;
+  --k-approval: #4d5560;
+
+  --shadow-pop: 0 12px 32px rgba(17, 20, 24, .12), 0 0 0 1px var(--border);
+}
