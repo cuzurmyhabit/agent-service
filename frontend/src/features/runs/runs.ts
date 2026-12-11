@@ -1,4 +1,4 @@
-import type { PatchStatus, RunEvent, RunStatus } from "@/shared/api/types";
+import type { PatchStatus, Repository, RunEvent, RunStatus, Snapshot } from "@/shared/api/types";
 
 /** Label and dot class per run status: colour + shape + text, never colour alone. */
 export const RUN_STATUS: Record<RunStatus, [string, string]> = {
@@ -34,12 +34,45 @@ export function mergeEvents(current: RunEvent[], incoming: RunEvent[]): RunEvent
   return [...current, ...fresh].sort((a, b) => a.seq - b.seq);
 }
 
-/** Test ids from a free-text box: one per line or comma separated, de-duplicated. */
+/** pytest node id: `path.py::name`, `path.py::Class::name`, with an optional `[parameter]` that may hold spaces and commas. */
+const NODE_ID = /[\w./-]+\.py(?:::\w+)+(?:\[[^\n]*?\](?=[\s,]|$))?/g;
+export const MAX_TEST_IDS = 20;
+export const MAX_LOG = 65536;
+
+/** Test ids from a free-text box: one per line or comma separated (commas inside `[...]` belong to the id). */
 export function parseTestIds(text: string): string[] {
-  return [...new Set(text.split(/[\n,]/).map((t) => t.trim()).filter(Boolean))];
+  return [...new Set(text.split(/\n|,(?![^[\n]*\])/).map((t) => t.trim()).filter(Boolean))];
 }
 
-/** Pull `path::name` test ids out of a pasted pytest log (user can edit the result). */
+/** Pull failing test ids out of a pasted pytest log (user can edit the result). A verbose log also names
+ * the tests that passed, so FAILED/ERROR lines win; without any, lines marked as passed are skipped. */
 export function testIdsFromLog(log: string): string[] {
-  return [...new Set([...log.matchAll(/\b([\w./-]+\.py::[\w[\]./-]+)/g)].map((m) => m[1]))];
+  const lines = log.split("\n");
+  const ids = (ls: string[]) => [...new Set(ls.flatMap((l) => l.match(NODE_ID) ?? []))];
+  const failed = ids(lines.filter((l) => /\b(FAILED|ERROR)\b/.test(l)));
+  return failed.length ? failed : ids(lines.filter((l) => !/\b(PASSED|SKIPPED|XFAIL|XPASS)\b/.test(l)));
 }
+
+/** The API takes 64K characters. pytest prints failures last, so a longer log keeps its end, from a line start. */
+export function fitLog(text: string, max = MAX_LOG): { text: string; dropped: number } {
+  const clean = text.replaceAll("\0", "");
+  if (clean.length <= max) return { text: clean, dropped: 0 };
+  const tail = clean.slice(-max);
+  const nl = tail.indexOf("\n");
+  const kept = nl >= 0 && nl < max / 2 ? tail.slice(nl + 1) : tail;
+  return { text: kept, dropped: clean.length - kept.length };
+}
+
+/** Time only for today, date and time otherwise. */
+export function when(iso: string, now = new Date()): string {
+  const d = new Date(iso);
+  const time = d.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" });
+  return d.toDateString() === now.toDateString() ? time : `${d.getMonth() + 1}월 ${d.getDate()}일 ${time}`;
+}
+
+/** Repositories may share a name (and a commit, when one is a copy): then the folder tells them apart. */
+export const snapshotLabel = (r: Repository, s: Snapshot, all: Repository[]) =>
+  `${r.display_name} · ${s.commit.slice(0, 7)}${all.filter((x) => x.display_name === r.display_name).length > 1 ? ` · ${r.source_path}` : ""}`;
+
+export const repoName = (repos: Repository[], snapshotId: string) =>
+  repos.find((r) => (r.snapshots ?? []).some((s) => s.id === snapshotId))?.display_name ?? "";

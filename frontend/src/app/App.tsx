@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { ApiError, api } from "@/shared/api/client";
+import { ApiError, WROTE, api } from "@/shared/api/client";
 import type { Health } from "@/shared/api/types";
 import { CanvasPage } from "@/features/investigation/CanvasPage";
 import { ComparePage } from "@/features/investigation/ComparePage";
@@ -51,9 +51,17 @@ export function App() {
 
   useEffect(() => {
     void refresh();
-    const t = setInterval(() => void refresh(), 15000);
-    return () => clearInterval(t);
+    // a command was accepted: show the job as soon as the worker has picked it up
+    let soon: number | undefined;
+    const on = () => { window.clearTimeout(soon); soon = window.setTimeout(() => void refresh(), 1500); };
+    window.addEventListener(WROTE, on);
+    return () => { window.clearTimeout(soon); window.removeEventListener(WROTE, on); };
   }, [refresh]);
+  const working = !!health?.active_job_id;
+  useEffect(() => {
+    const t = setInterval(() => void refresh(), working ? 5000 : 15000);
+    return () => clearInterval(t);
+  }, [refresh, working]);
 
   return (
     <div className="shell">

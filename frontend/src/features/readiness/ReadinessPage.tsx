@@ -44,7 +44,7 @@ export function ReadinessPage({ health, error }: { health: Health | null; error:
         <p className="eyebrow">준비 상태</p>
         <h1>API 서버에 연결할 수 없어요</h1>
         <p className="lede">브라우저는 127.0.0.1:8765의 Agent Service API와만 통신합니다. 터미널에서 서버를 켜고 다시 확인해 주세요.</p>
-        <div style={{ marginTop: 16 }}><CommandChip command="make dev" /></div>
+        <div style={{ marginTop: 16 }}><CommandChip command="make start" /></div>
         <p className="note" style={{ marginTop: 12 }}>{error}</p>
       </div>
     );

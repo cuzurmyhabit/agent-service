@@ -8,13 +8,23 @@ export class ApiError extends Error {
 
 const PREFIX = "/api/v1";
 
+/** A proxy or a crashed server may answer with plain text: treat that as "no envelope", not as a parse error. */
+export function parseBody(text: string): unknown {
+  if (!text) return null;
+  try { return JSON.parse(text); } catch { return null; }
+}
+const envelope = (b: unknown) => (b && typeof b === "object" && "code" in b ? (b as ErrorEnvelope) : null);
+
 async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   const res = await fetch(PREFIX + path, { signal, headers: { Accept: "application/json" }, credentials: "same-origin" });
   const text = await res.text();
-  const body = text ? JSON.parse(text) : null;
-  if (!res.ok) throw new ApiError(res.status, body as ErrorEnvelope | null);
+  const body = parseBody(text);
+  if (!res.ok) throw new ApiError(res.status, envelope(body));
   return body as T;
 }
+
+/** Sent after every accepted command, so the top bar does not show "idle" until its next poll. */
+export const WROTE = "agent-service:wrote";
 
 async function postJson<T>(path: string, body: unknown, idempotencyKey: string, method: "POST" | "PUT" = "POST"): Promise<T> {
   const res = await fetch(PREFIX + path, {
@@ -24,8 +34,9 @@ async function postJson<T>(path: string, body: unknown, idempotencyKey: string, 
     credentials: "same-origin",
   });
   const text = await res.text();
-  const parsed = text ? JSON.parse(text) : null;
-  if (!res.ok) throw new ApiError(res.status, parsed as ErrorEnvelope | null);
+  const parsed = parseBody(text);
+  if (!res.ok) throw new ApiError(res.status, envelope(parsed));
+  if (method === "POST") window.dispatchEvent(new Event(WROTE));
   return parsed as T;
 }
 
@@ -52,7 +63,7 @@ export const api = {
     postJson<RunSummary>(`/runs/${id}/cancel`, { expected_run_revision }, key),
   resumeRun: (id: string, expected_run_revision: number, input_text: string, key: string) =>
     postJson<Job>(`/runs/${id}/resume`, { expected_run_revision, input_text }, key),
-  eventsUrl: (id: string) => `${PREFIX}/runs/${id}/events`,
+  eventsUrl: (id: string, after = 0) => `${PREFIX}/runs/${id}/events${after ? `?after=${after}` : ""}`,
   patch: (id: string) => getJson<PatchView>(`/patches/${id}`),
   reviewPatch: (id: string, body: { decision: "approve" | "reject"; scope: "apply_working_tree"; expected_patch_hash: string;
     expected_capsule_hash: string; expected_base_commit: string; expected_run_revision: number }, key: string) =>
@@ -75,7 +86,15 @@ export const api = {
     getJson<SourceContent>(`/sources/${id}/content${start ? `?start_line=${start}${end ? `&end_line=${end}` : ""}` : ""}`),
 };
 
+const SHOW_VALUE = new Set(["VALIDATION_FAILED", "NOT_FOUND", "SOURCE_DIRTY", "MODEL_MISSING", "MODEL_UNAVAILABLE", "DATABASE_NOT_READY"]);
+
 export function errorText(e: unknown): string {
-  if (e instanceof ApiError) return e.envelope ? `${e.envelope.message} (${e.envelope.code})` : `HTTP ${e.status}`;
+  if (e instanceof ApiError) {
+    if (!e.envelope) return `서버가 요청을 처리하지 못했어요 (HTTP ${e.status})`;
+    const { code, message, details } = e.envelope;
+    const value = SHOW_VALUE.has(code) ? details.find((d) => d.actual)?.actual?.trim() : undefined;
+    return `${message}${value ? ` — ${value.slice(0, 160)}` : ""} (${code})`;
+  }
+  if (e instanceof TypeError) return "API 서버에 연결할 수 없어요. `make start`로 켜져 있는지 확인하세요.";
   return e instanceof Error ? e.message : "알 수 없는 오류";
 }

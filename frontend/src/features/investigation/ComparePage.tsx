@@ -2,7 +2,7 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { api, errorText, newKey } from "@/shared/api/client";
 import type { ExperimentPreview, ExperimentView, RunDetail } from "@/shared/api/types";
-import { COMPARABILITY, CONCLUSION, outcomeGrid, reasonText } from "./canvas";
+import { COMPARABILITY, CONCLUSION, outcomeGrid, reasonText, samePredictions } from "./canvas";
 import { short, HSTATUS, OUTCOME, useRunEvents, RunPicker, useBase } from "./useInvestigation";
 
 function ManifestTable({ m }: { m: ExperimentPreview["baseline"] }) {
@@ -30,7 +30,7 @@ function ExperimentCard({ id, detail }: { id: string; detail: RunDetail }) {
         <span className="meta">{v.experiment.hypothesis_ids.map((h) => hy.get(h)?.alias).join(" · ")}{v.revalidates ? " · 새 기준 재검증" : ""}</span>
         {fake ? <span className="tag fake">가짜 실행기</span> : v.observations.length > 0 && <span className="tag">Docker 격리</span>}
         <span className="spacer" />
-        {c ? <span className={`pill ${COMPARABILITY[c.comparability][1]}`}>{COMPARABILITY[c.comparability][0]}</span> : <span className="pill wait">{v.experiment.status === "failed" ? "실행 실패" : "진행 중"}</span>}
+        {c ? <span className={`pill ${COMPARABILITY[c.comparability][1]}`}>{COMPARABILITY[c.comparability][0]}</span> : <span className="pill wait">{v.experiment.status === "failed" ? "실행 실패" : v.experiment.status === "cancelled" ? "취소됨" : "진행 중"}</span>}
       </header>
       <div className="xgrid">
         <section>
@@ -50,7 +50,7 @@ function ExperimentCard({ id, detail }: { id: string; detail: RunDetail }) {
       </div>
       {c && (c.comparability === "comparable" ? (
         <p className={`verdict ${c.conclusion}`}>
-          <b>{CONCLUSION[c.conclusion]}</b>{c.hypothesis_id && <> — {hy.get(c.hypothesis_id)?.alias} {hy.get(c.hypothesis_id)?.label}</>}
+          <b>{CONCLUSION[c.conclusion]}</b>{c.conclusion === "inconclusive" && samePredictions(v.predictions) && <> — 두 가설의 예측이 같아 이 실험으로는 가릴 수 없어요. 예측이 다른 가설을 골라 보세요.</>}{c.hypothesis_id && <> — {hy.get(c.hypothesis_id)?.alias} {hy.get(c.hypothesis_id)?.label}</>}
           {Object.keys(c.pattern).length > 0 && <span className="meta"> · {Object.entries(c.pattern).map(([t, r]) => `${t} ${r === "pass" ? "통과" : "실패"}`).join(", ")}</span>}
           <span className="note block">기록한 조건이 같다는 뜻이며, 숨은 조건까지 같거나 인과가 증명됐다는 뜻은 아닙니다.</span>
         </p>
@@ -78,14 +78,17 @@ export function ComparePage() {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const key = useRef(newKey());
-  useRunEvents(b.runId, b.reload);
-  useEffect(() => { setPick([]); setPreview(null); }, [b.runId]);
+  useRunEvents(b.runId, b.reload, b.detail?.run.state_revision);
+  useEffect(() => { setPick([]); setPreview(null); setMsg(null); }, [b.runId]);
   useEffect(() => {
     if (!b.runId || pick.length !== 2) { setPreview(null); return; }
-    api.experimentPreview(b.runId, pick).then(setPreview).catch((e) => setMsg(errorText(e)));
+    let on = true;
+    api.experimentPreview(b.runId, pick).then((p) => { if (on) setPreview(p); }).catch((e) => { if (on) setMsg(errorText(e)); });
+    return () => { on = false; };
   }, [b.runId, pick]);
   const d = b.detail;
   const active = d && ["queued", "running", "cancelling"].includes(d.run.status);
+  const ended = d && ["cancelled", "failed"].includes(d.run.status);   // the server refuses experiments on these
   const toggle = (id: string) => setPick((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : cur.length < 2 ? [...cur, id] : [cur[1], id]));
   const create = async () => {
     if (!d || !b.runId) return;
@@ -97,7 +100,7 @@ export function ComparePage() {
     <div className="page wide">
       <div className="pagehead">
         <div><h1>비교 실험</h1><p className="lede">가설 두 개를 고르면 같은 스냅샷·이미지·명령·고정 시각에서 TZ만 바꿔 각각 3번 새로 실행합니다.</p></div>
-        <div className="toolbar"><RunPicker runs={b.runs} value={b.runId} onChange={b.setRunId} /></div>
+        <div className="toolbar"><RunPicker runs={b.runs} repos={b.repos} value={b.runId} onChange={b.setRunId} /></div>
       </div>
       {b.err && <p className="formerr" role="alert">{b.err}</p>}
       {d && (
@@ -128,7 +131,7 @@ export function ComparePage() {
                 <p className="note">실행 후에는 실제 실행 기록(manifest)으로 다시 검사합니다. 캐시된 결과는 반복 횟수로 세지 않아요.</p>
               </> : <p className="note">왼쪽에서 가설 두 개를 고르세요.</p>}
               {msg && <p className="note" role="status">{msg}</p>}
-              <button className="btn primary" disabled={busy || !preview || !!active} onClick={() => void create()}>{busy ? "접수 중…" : active ? "조사가 끝난 뒤 실행할 수 있어요" : "비교 실험 실행"}</button>
+              <button className="btn primary" disabled={busy || !preview || !!active || !!ended} onClick={() => void create()}>{busy ? "접수 중…" : ended ? "취소되거나 실패한 조사에는 실험할 수 없어요" : active ? "조사가 끝난 뒤 실행할 수 있어요" : "비교 실험 실행"}</button>
             </div>
           </section>
         </div>

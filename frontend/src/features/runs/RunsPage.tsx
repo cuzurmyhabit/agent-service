@@ -3,14 +3,15 @@ import { api, errorText, newKey } from "@/shared/api/client";
 import type { Repository, RunDetail, RunEvent, RunListItem, SnapshotDetail, SourceContent } from "@/shared/api/types";
 import { KIND_LABEL, SourceViewer, type LineRange } from "@/features/sources/SourcesPage";
 import { PatchPanel } from "./PatchPanel";
-import { isTerminal, mergeEvents, parseTestIds, runLabel, testIdsFromLog } from "./runs";
+import { HSTATUS, followEvents, useRunParam } from "@/features/investigation/useInvestigation";
+import { MAX_TEST_IDS, fitLog, isTerminal, mergeEvents, parseTestIds, repoName, runLabel, snapshotLabel, testIdsFromLog, when } from "./runs";
 
 const short = (h: string, n = 7) => h.slice(0, n);
 const time = (iso: string) => new Date(iso).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
 const EVENT_LABEL: Record<string, string> = {
   "run.started": "시작", "run.phase_changed": "진행", "evidence.added": "근거", "hypothesis.updated": "가설", "run.finished": "종료",
-  "experiment.completed": "실행", "approval.required": "승인", "patch.applied": "반영",
+  "experiment.completed": "실행", "approval.required": "승인", "patch.applied": "반영", "comparison.blocked": "비교 차단", "validity.updated": "유효성",
 };
 const EVENT_KIND: Record<string, string> = {
   "evidence.added": "evidence", "hypothesis.updated": "hypothesis", "experiment.completed": "experiment", "approval.required": "approval", "patch.applied": "patch",
@@ -29,21 +30,25 @@ function useKey() {
 }
 
 function NewRun({ repos, onCreated }: { repos: Repository[]; onCreated: (id: string) => void }) {
-  const ready = repos.flatMap((r) => (r.snapshots ?? []).filter((s) => s.index_status === "ready").map((s) => ({ r, s })));
+  const ready = repos.flatMap((r) => (r.snapshots ?? []).filter((s) => s.index_status === "ready").map((s) => ({ r, s })))
+    .sort((a, b) => b.s.created_at.localeCompare(a.s.created_at));   // newest first: usually the one just prepared
   const [snap, setSnap] = useState("");
   const [log, setLog] = useState("");
+  const [dropped, setDropped] = useState(0);
   const [tests, setTests] = useState("");
   const [testsTouched, setTestsTouched] = useState(false);  // auto-fill from the log until the user edits the field
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const k = useKey();
-  useEffect(() => { if (!snap && ready.length) setSnap(ready[ready.length - 1].s.id); }, [ready, snap]);
+  useEffect(() => { if (!snap && ready.length) setSnap(ready[0].s.id); }, [ready, snap]);
+
+  const tooMany = parseTestIds(tests).length > MAX_TEST_IDS;
 
   const submit = async () => {
     setBusy(true); setErr(null);
     try {
       const r = await api.createRun(snap, log, parseTestIds(tests), k.key());
-      k.rotate(); setLog(""); setTests(""); setTestsTouched(false); onCreated(r.id);
+      k.rotate(); setLog(""); setDropped(0); setTests(""); setTestsTouched(false); onCreated(r.id);
     } catch (e) { setErr(errorText(e)); } finally { setBusy(false); }
   };
 
@@ -54,25 +59,31 @@ function NewRun({ repos, onCreated }: { repos: Repository[]; onCreated: (id: str
         <label>스냅샷 (색인 완료만)
           <select value={snap} onChange={(e) => setSnap(e.target.value)} required>
             {ready.length === 0 && <option value="">근거 검색 화면에서 먼저 색인하세요</option>}
-            {ready.map(({ r, s }) => <option key={s.id} value={s.id}>{r.display_name} · {short(s.commit)}</option>)}
+            {ready.map(({ r, s }) => <option key={s.id} value={s.id}>{snapshotLabel(r, s, repos)}</option>)}
           </select>
         </label>
         <label>실패 로그 (붙여 넣기 · 데이터로만 취급)
-          <textarea className="mono" rows={8} value={log} spellCheck={false} maxLength={65536} required
-            onChange={(e) => { setLog(e.target.value); if (!testsTouched) setTests(testIdsFromLog(e.target.value).join("\n")); }}
+          <textarea className="mono" rows={8} value={log} spellCheck={false} required
+            onChange={(e) => {
+              const fit = fitLog(e.target.value);
+              setLog(fit.text); setDropped(fit.dropped);
+              if (!testsTouched) setTests(testIdsFromLog(e.target.value).slice(0, MAX_TEST_IDS).join("\n"));
+            }}
             placeholder={"FAILED tests/test_report.py::test_daily_cutoff - AssertionError …"} />
         </label>
-        <label>실패 테스트 ID (한 줄에 하나, 비워도 됨)
+        {dropped > 0 && <p className="note" role="status">로그가 길어 앞부분 {dropped.toLocaleString("ko-KR")}자를 빼고 끝부분만 넣었어요.</p>}
+        <label>실패 테스트 ID (한 줄에 하나, 최대 {MAX_TEST_IDS}개, 비워도 됨)
           <textarea className="mono" rows={2} value={tests} spellCheck={false} onChange={(e) => { setTests(e.target.value); setTestsTouched(true); }} />
         </label>
+        {tooMany && <p className="formerr" role="alert">테스트 ID는 {MAX_TEST_IDS}개까지 넣을 수 있어요. 지금 {parseTestIds(tests).length}개예요.</p>}
         {err && <p className="formerr" role="alert">{err}</p>}
-        <button className="btn primary" disabled={busy || !snap || !log.trim()}>{busy ? "접수 중…" : "조사 시작"}</button>
+        <button className="btn primary" disabled={busy || !snap || !log.trim() || tooMany}>{busy ? "접수 중…" : "조사 시작"}</button>
       </form>
     </section>
   );
 }
 
-function RunList({ runs, selected, onSelect }: { runs: RunListItem[]; selected: string | null; onSelect: (id: string) => void }) {
+function RunList({ runs, repos, selected, onSelect }: { runs: RunListItem[]; repos: Repository[]; selected: string | null; onSelect: (id: string) => void }) {
   return (
     <section className="panel">
       <div className="panelhead"><h2>조사 기록</h2><span className="meta">{runs.length}건</span></div>
@@ -83,7 +94,7 @@ function RunList({ runs, selected, onSelect }: { runs: RunListItem[]; selected: 
             <li key={r.id}>
               <button className={`runitem${r.id === selected ? " on" : ""}`} onClick={() => onSelect(r.id)} aria-pressed={r.id === selected}>
                 <span className={`dot ${cls}`} aria-hidden />
-                <span className="runmain"><b>{label}</b><span className="meta mono">{short(r.id, 8)} · {time(r.created_at)}</span></span>
+                <span className="runmain"><b>{label}</b><span className="meta">{[repoName(repos, r.snapshot_id), when(r.created_at)].filter(Boolean).join(" · ")}</span></span>
                 <ModelBadge run={r} />
               </button>
             </li>
@@ -109,31 +120,29 @@ function RunView({ id, listItem, onChanged }: { id: string; listItem?: RunListIt
   const reload = useCallback(async () => {
     try { setDetail(await api.run(id)); } catch (e) { setErr(errorText(e)); }
   }, [id]);
-
-  useEffect(() => { setEvents([]); setDetail(null); setOpen(null); void reload(); }, [id, reload]);
+  useEffect(() => { void reload(); }, [reload]);   // the parent keys this view by run id: no state from another run
   useEffect(() => {
     if (!detail) return;
     if (snap?.id !== detail.run.snapshot_id) api.snapshot(detail.run.snapshot_id).then(setSnap).catch(() => undefined);
   }, [detail, snap]);
 
   // Live events. The browser resends Last-Event-ID on reconnect; duplicates are merged away.
+  // `run.finished` is not the last event: experiments and revalidations on a finished run add more.
   useEffect(() => {
-    const es = new EventSource(api.eventsUrl(id));
     let timer: number | undefined;
-    es.onopen = () => setLive(true);
-    es.onerror = () => setLive(false);
-    es.onmessage = (m) => {
-      const ev = JSON.parse(m.data) as RunEvent;
-      setEvents((cur) => mergeEvents(cur, [ev]));
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => { void reload(); onChanged(); }, 250);
-      if (ev.type === "run.finished") { es.close(); setLive(false); }
-    };
-    return () => { es.close(); window.clearTimeout(timer); };
+    const stop = followEvents(id, 0, {
+      live: setLive,
+      event: (ev) => {
+        setEvents((cur) => mergeEvents(cur, [ev]));
+        window.clearTimeout(timer);
+        timer = window.setTimeout(() => { void reload(); onChanged(); }, 250);
+      },
+    });
+    return () => { stop(); window.clearTimeout(timer); };
   }, [id, reload, onChanged]);
 
   const paths = useMemo(() => new Map((snap?.sources ?? []).map((s) => [s.id, s])), [snap]);
-  if (!detail) return <section className="panel"><p className="pad note">불러오는 중…</p></section>;
+  if (!detail) return <section className="panel">{err ? <p className="pad formerr" role="alert">{err}</p> : <p className="pad note">불러오는 중…</p>}</section>;
 
   const run = detail.run;
   const [label, cls] = runLabel(run.status, detail.patches.at(-1)?.status ?? null);
@@ -188,11 +197,11 @@ function RunView({ id, listItem, onChanged }: { id: string; listItem?: RunListIt
 
       <div className="rungrid">
         <section className="panel">
-          <div className="panelhead"><h2>가설</h2><span className="meta">판단 상태 · 실험 전</span></div>
+          <div className="panelhead"><h2>가설</h2><span className="meta">{detail.experiments.length ? `비교 실험 ${detail.experiments.length}건 반영` : "비교 실험 전"}</span></div>
           <ul className="cards">
             {detail.hypotheses.map((h, i) => (
               <li key={h.id} className="hcard">
-                <div className="hrow"><span className="alias k-hypothesis">H{i + 1}</span><b>{h.label}</b><span className="tag">제안됨</span></div>
+                <div className="hrow"><span className="alias k-hypothesis">H{i + 1}</span><b>{h.label}</b><span className={`badge judg ${h.status}`}>{HSTATUS[h.status]}</span></div>
                 <p>{h.summary}</p>
                 <p className="meta">맞다면 관찰될 것: {h.expected_observation}</p>
                 <div className="cites">{h.evidence_ids.map((e) => (
@@ -252,16 +261,15 @@ function RunView({ id, listItem, onChanged }: { id: string; listItem?: RunListIt
 export function RunsPage() {
   const [repos, setRepos] = useState<Repository[]>([]);
   const [runs, setRuns] = useState<RunListItem[]>([]);
-  const [selected, setSelected] = useState<string | null>(() => new URLSearchParams(location.search).get("run"));
+  const [selected, setSelected] = useRunParam();   // kept in the URL, so the other screens open the same run
   const [err, setErr] = useState<string | null>(null);
 
   const loadRuns = useCallback(async () => {
     try {
-      const r = await api.runs();
-      setRuns(r);
-      setSelected((cur) => cur ?? r[0]?.id ?? null);
+      setRuns(await api.runs());
     } catch (e) { setErr(errorText(e)); }
   }, []);
+  useEffect(() => { if (!selected && runs.length) setSelected(runs[0].id); }, [selected, runs, setSelected]);
   useEffect(() => { void loadRuns(); api.repositories().then(setRepos).catch((e) => setErr(errorText(e))); }, [loadRuns]);
   // Light polling for the list (statuses of other runs); the selected run is live via SSE.
   useEffect(() => { const t = window.setInterval(() => void loadRuns(), 5000); return () => window.clearInterval(t); }, [loadRuns]);
@@ -279,9 +287,9 @@ export function RunsPage() {
       <div className="runsgrid">
         <aside className="stack">
           <NewRun repos={repos} onCreated={(id) => { setSelected(id); void loadRuns(); }} />
-          <RunList runs={runs} selected={selected} onSelect={setSelected} />
+          <RunList runs={runs} repos={repos} selected={selected} onSelect={setSelected} />
         </aside>
-        {selected ? <RunView id={selected} listItem={runs.find((r) => r.id === selected)} onChanged={loadRuns} />
+        {selected ? <RunView key={selected} id={selected} listItem={runs.find((r) => r.id === selected)} onChanged={loadRuns} />
           : <section className="panel"><p className="pad note">왼쪽에서 조사를 시작하거나 기록을 고르세요.</p></section>}
       </div>
     </div>

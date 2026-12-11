@@ -132,7 +132,7 @@ function CanvasView({ runId, detail, target }: { runId: string; detail: RunDetai
             return next;
           })}
           onNodeDragStop={() => setNodes((cur) => { save(cur); return cur; })}
-          onMoveEnd={(_, vp) => { view.current = vp; setNodes((cur) => { save(cur); return cur; }); }}
+          onMoveEnd={(ev, vp) => { view.current = vp; if (ev) setNodes((cur) => { save(cur); return cur; }); }}   /* ev is null for the automatic first fit: opening a run must not save a layout */
           onNodeClick={(_, n) => setSel(n.data.node)} onPaneClick={() => setSel(null)}>
           <Background gap={20} size={1} color="var(--bg-dots)" />
           <Controls showInteractive={false} />
@@ -160,14 +160,14 @@ function CanvasView({ runId, detail, target }: { runId: string; detail: RunDetai
 export function CanvasPage() {
   const b = useBase();
   const [target, setTarget] = useState<string>("");
-  useRunEvents(b.runId, b.reload);
+  useRunEvents(b.runId, b.reload, b.detail?.run.state_revision);
   const snaps = b.repo?.snapshots ?? [];
   return (
     <div className="page wide">
       <div className="pagehead">
         <div><h1>조사 캔버스</h1><p className="lede">근거·가설·실험·관찰·수정·승인과 그 관계. 선은 서버가 기록한 관계만 그리며, 끌어서 옮긴 위치만 저장합니다.</p></div>
         <div className="toolbar">
-          <RunPicker runs={b.runs} value={b.runId} onChange={b.setRunId} />
+          <RunPicker runs={b.runs} repos={b.repos} value={b.runId} onChange={b.setRunId} />
           <label className="inline">유효성 기준
             <select value={target} onChange={(e) => setTarget(e.target.value)}>
               <option value="">조사 기준 (표시 안 함)</option>

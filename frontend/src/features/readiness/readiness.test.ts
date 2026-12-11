@@ -11,9 +11,14 @@ const base: Health = {
 describe("readinessChecks", () => {
   it("orders failing rows first and never marks a missing model as ready", () => {
     const rows = readinessChecks(base);
-    expect(rows.map((r) => r.state)).toEqual(["fail", "wait", "ok", "ok"]);
+    expect(rows.map((r) => r.state)).toEqual(["fail", "wait", "ok", "ok", "ok"]);
     expect(rows[0].id).toBe("model_lock");
     expect(rows.find((r) => r.id === "model_server")?.command).toBe("make model-up");
+  });
+  it("reports a stopped worker, and does not guess while the database is down", () => {
+    const worker = (h: Health) => readinessChecks(h).find((r) => r.id === "worker")!;
+    expect(worker({ ...base, issues: ["워커가 실행 중이 아닙니다 (make up)"] })).toMatchObject({ state: "fail", command: "make up" });
+    expect(worker({ ...base, database_ready: false }).state).toBe("wait");
   });
   it("routes issues to their row", () => {
     const rows = readinessChecks({ ...base, database_ready: false, issues: ["DB 연결 실패: x"] });

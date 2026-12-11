@@ -1,26 +1,30 @@
 // Pure helpers for the investigation canvas, comparison and impact screens (unit-tested).
-import type { ComparisonResult, GraphEdge, GraphNode, NodeKind, Position, Validity } from "@/shared/api/types";
+import type { ComparisonResult, GraphEdge, GraphNode, NodeKind, Position, Prediction, Validity } from "@/shared/api/types";
 
 /** Column per node kind: the default arrangement reads left → right as evidence → judgement → test → change. */
 const COLUMN: Record<NodeKind, number> = { evidence: 0, hypothesis: 1, experiment: 2, observation: 3, patch: 2, approval: 3 };
 export const COL_W = 300;
 export const ROW_H = 96;
 
-/** Saved positions win; nodes without one get a column slot below what is already there. */
+const NODE_W = 240;
+
+/** Saved positions win; nodes without one get the first free slot of their column. */
 export function placeNodes(nodes: GraphNode[], saved: Position[]): Map<string, { x: number; y: number }> {
   const out = new Map<string, { x: number; y: number }>();
   const byId = new Map(saved.map((p) => [p.node_id, p]));
   const used: Record<number, number> = {};
   const patchOffset = nodes.filter((n) => n.kind === "experiment").length + nodes.filter((n) => n.kind === "observation").length / 2;
+  for (const n of nodes) { const s = byId.get(n.id); if (s) out.set(n.id, { x: s.x, y: s.y }); }
+  const taken = (x: number, y: number) => [...out.values()].some((p) => Math.abs(p.x - x) < NODE_W && Math.abs(p.y - y) < ROW_H);
   for (const n of nodes) {
-    const s = byId.get(n.id);
-    if (s) { out.set(n.id, { x: s.x, y: s.y }); continue; }
+    if (out.has(n.id)) continue;
     const col = COLUMN[n.kind];
     const lane = n.kind === "patch" || n.kind === "approval" ? `${col}b` : `${col}`;
     const key = lane.endsWith("b") ? col + 100 : col;
-    const row = used[key] ?? 0;
-    used[key] = row + 1;
     const base = lane.endsWith("b") ? Math.ceil(Math.max(patchOffset, 2)) + 1 : 0;
+    let row = used[key] ?? 0;
+    while (taken(col * COL_W, (base + row) * ROW_H)) row += 1;
+    used[key] = row + 1;
     out.set(n.id, { x: col * COL_W, y: (base + row) * ROW_H });
   }
   return out;
@@ -59,6 +63,12 @@ export const CONCLUSION: Record<ComparisonResult["conclusion"], string> = {
   inconclusive: "판별 불가",
   blocked: "결론을 만들지 않음 (비교 차단)",
 };
+
+/** Why an experiment could not tell the hypotheses apart. Two that predict the same outcome in every arm never can. */
+export function samePredictions(predictions: Record<string, Prediction> | null): boolean {
+  const rows = Object.values(predictions ?? {}).map((p) => Object.entries(p).filter(([k]) => k !== "reason").sort().join("|"));
+  return rows.length > 1 && rows.every((r) => r === rows[0]);
+}
 
 export const REASON_LABEL: Record<string, string> = {
   SOURCE_CHANGED: "원본 내용이 바뀜", DEPENDS_ON_CHANGED: "바뀐 자료에 의존", DEPENDENCIES_INCOMPLETE: "의존 관계를 다 알지 못함",

@@ -42,9 +42,7 @@ function useKey() {
   return { key: () => ref.current, rotate: () => { ref.current = newKey(); } };
 }
 
-function Remaining({ until }: { until: string }) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => { const t = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(t); }, []);
+function Remaining({ until, now }: { until: string; now: number }) {
   const s = Math.max(0, Math.round((new Date(until).getTime() - now) / 1000));
   return <span className={`mono ${s === 0 ? "dimmed" : ""}`}>{s === 0 ? "만료됨" : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")} 남음`}</span>;
 }
@@ -60,8 +58,16 @@ function PatchCard({ p, run, onChanged }: { p: PatchProposal; run: RunSummary; o
   const [label, cls] = PATCH_STATUS[p.status];
   const cap = view?.extra.capsule;
   const live = view?.approvals.find((a) => a.status === "approved");
-  const canReview = run.status === "waiting_approval" && p.status === "validated_waiting_review";
-  const canApply = run.status === "waiting_approval" && p.status === "approved" && live && new Date(live.expires_at).getTime() > Date.now();
+  const waiting = run.status === "waiting_approval";
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {   // the approval runs out while this screen is open
+    if (!waiting || p.status !== "approved") return;
+    const t = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, [waiting, p.status]);
+  const canApply = waiting && p.status === "approved" && !!live && new Date(live.expires_at).getTime() > now;
+  const expired = waiting && p.status === "approved" && !!view && !canApply;
+  const canReview = waiting && (p.status === "validated_waiting_review" || expired);
 
   const act = async (f: () => Promise<unknown>) => {
     setBusy(true); setErr(null);
@@ -108,7 +114,7 @@ function PatchCard({ p, run, onChanged }: { p: PatchProposal; run: RunSummary; o
                     <td>{PURPOSE[x.purpose] ?? x.purpose}</td>
                     <td><span className={`chip ${oc}`}><span className={`dot ${oc}`} aria-hidden />{ol}</span></td>
                     <td className="mono small">
-                      {Object.entries(x.results).map(([t, v]) => <div key={t}>{v} {t.split("::")[1] ?? t}</div>)}
+                      {Object.entries(x.results).map(([t, v]) => <div key={t}>{v} {t.split("::").slice(1).join("::") || t}</div>)}
                       {(x.error_lines ?? []).map((l, i) => <div key={i} className="errline">{l}</div>)}
                     </td>
                   </tr>
@@ -128,29 +134,30 @@ function PatchCard({ p, run, onChanged }: { p: PatchProposal; run: RunSummary; o
         <dt>patch_hash</dt><dd className="mono">{short(p.patch_hash)}</dd>
         <dt>검증 캡슐</dt><dd className="mono">{short(p.validation_capsule_hash)}</dd>
         {cap?.executions[0] && <><dt>실행 이미지</dt><dd className="mono">{short(cap.executions[0].runner_image_digest, 19)}</dd></>}
-        {live && <><dt>승인 만료</dt><dd><Remaining until={live.expires_at} /></dd></>}
+        {live && <><dt>승인 만료</dt><dd><Remaining until={live.expires_at} now={now} /></dd></>}
         {view?.apply_ledger && <><dt>반영 장부</dt><dd className="mono">{view.apply_ledger.state}</dd></>}
       </dl>
 
       {err && <p className="formerr" role="alert">{err}</p>}
       {canReview && (
         <div className="approvebar">
+          {expired && <p className="formerr" role="status">승인 시간이 지났어요. 내용을 다시 확인하고 승인하거나 거절하세요.</p>}
           <p className="meta">승인은 이 diff·검증 캡슐·기준 커밋에 묶인 반영 권한 기록이에요. 파일은 아직 바뀌지 않아요.</p>
           <div className="row">
-            <button className="btn primary" disabled={busy} onClick={() => void review("approve")}>이 수정 승인</button>
+            <button className="btn primary" disabled={busy} onClick={() => void review("approve")}>{expired ? "다시 승인" : "이 수정 승인"}</button>
             <button className="btn" disabled={busy} onClick={() => void review("reject")}>거절 (원본 그대로 종료)</button>
           </div>
         </div>
       )}
-      {p.status === "approved" && run.status === "waiting_approval" && (
+      {canApply && (
         <div className="approvebar">
           <p className="meta">반영 직전에 서버가 HEAD·작업 트리·파일 해시·승인을 다시 확인해요. 커밋·stage·push는 하지 않아요.</p>
           <div className="row">
-            <button className="btn primary" disabled={busy || !canApply} onClick={() => void apply()}>원본 작업 트리에 반영</button>
-            {!canApply && <span className="meta">승인이 만료되어 다시 승인해야 해요.</span>}
+            <button className="btn primary" disabled={busy} onClick={() => void apply()}>원본 작업 트리에 반영</button>
           </div>
         </div>
       )}
+      {p.status === "stale" && <p className="note">원본에 새 커밋이 생겨 이 승인은 쓸 수 없어요. <a href="#impact">변경 영향</a> 화면에서 새 기준으로 다시 검증하세요.</p>}
       {p.status === "applied" && <p className="okline">원본 작업 트리에 반영했어요. 커밋·stage는 하지 않았어요. 변경은 git으로 직접 확인하세요.</p>}
     </li>
   );

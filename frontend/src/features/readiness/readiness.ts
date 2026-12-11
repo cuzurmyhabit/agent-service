@@ -3,7 +3,7 @@ import type { Health } from "@/shared/api/types";
 export type CheckState = "ok" | "fail" | "wait";
 
 export interface ReadinessCheck {
-  id: "database" | "model_lock" | "model_server" | "docker";
+  id: "database" | "model_lock" | "model_server" | "docker" | "worker";
   title: string;
   state: CheckState;
   stateText: string;
@@ -19,8 +19,9 @@ const match = (issues: string[], words: string[]) => issues.filter((i) => words.
 export function readinessChecks(h: Health): ReadinessCheck[] {
   const dbIssues = match(h.issues, ["DB", "스키마", "마이그레이션", "체크포인터", "vector", "DATABASE_URL", "PostgreSQL"]);
   const lockIssues = match(h.issues, ["잠금"]);
-  const serverIssues = match(h.issues, ["모델 서버", "모델 미설치", "DIGEST", "11435"]);
-  const dockerIssues = match(h.issues, ["Docker", "docker"]);
+  const serverIssues = match(h.issues, ["모델 서버", "모델 미설치", "DIGEST", "11435", "모델 취소"]);
+  const dockerIssues = match(h.issues, ["Docker", "docker", "실행 이미지"]);
+  const workerIssues = match(h.issues, ["워커"]);
 
   const checks: ReadinessCheck[] = [
     {
@@ -70,6 +71,17 @@ export function readinessChecks(h: Health): ReadinessCheck[] {
       why: "샘플 저장소의 테스트는 네트워크 없는 컨테이너 안에서만 실행합니다.",
     },
   ];
+  checks.push({
+    id: "worker",
+    title: "작업 워커",
+    state: !h.database_ready ? "wait" : workerIssues.length ? "fail" : "ok",
+    stateText: !h.database_ready ? "DB 대기" : workerIssues.length ? "꺼져 있음" : "준비됨",
+    detail: !h.database_ready ? "DB가 준비되면 확인할 수 있어요."
+      : workerIssues.length ? "접수한 조사와 색인이 시작되지 않고 대기 상태로 남아요." : "색인·조사·실험을 한 번에 하나씩 처리해요.",
+    issues: workerIssues,
+    command: workerIssues.length ? "make up" : null,
+    why: "워커가 다시 켜지면 대기 중이던 작업부터 이어서 처리합니다.",
+  });
   // Attention first: failing → waiting → ok (merge-box ordering).
   const rank: Record<CheckState, number> = { fail: 0, wait: 1, ok: 2 };
   return checks.sort((a, b) => rank[a.state] - rank[b.state]);

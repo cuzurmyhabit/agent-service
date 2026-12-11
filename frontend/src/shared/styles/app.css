@@ -211,9 +211,11 @@ h1 { font-size: var(--fs-26); line-height: 1.2; letter-spacing: -.02em; margin: 
 /* ---------- responsive ---------- */
 @media (max-width: 1100px) {
   .cols { grid-template-columns: minmax(0, 1fr); }
-  .nowline { display: none; }
+  .nowline .who { display: none; }
 }
 @media (max-width: 820px) {
+  .nowline { display: none; }
+  .chips { margin-left: auto; }
   .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: var(--topbar-h) auto minmax(0, 1fr) auto; grid-template-areas: "top" "nav" "main" "foot"; }
   /* side nav becomes a scrollable tab strip; disabled future screens stay out of the way */
   .sidenav { flex-direction: row; gap: 4px; overflow-x: auto; padding: 6px var(--sp-3); border-right: 0; border-bottom: 1px solid var(--border); }
@@ -223,8 +225,15 @@ h1 { font-size: var(--fs-26); line-height: 1.2; letter-spacing: -.02em; margin: 
   .checkrow { grid-template-columns: 22px minmax(0, 1fr); }
   .checkrow > :last-child { grid-column: 2; justify-self: start; }
 }
-@media (max-width: 560px) { .kinds, .axes { grid-template-columns: minmax(0, 1fr); } .crumb { display: none; } }
-@media (max-width: 820px) { .chip.commit { display: none; } }
+@media (max-width: 560px) { .kinds, .axes { grid-template-columns: minmax(0, 1fr); } .crumb { display: none; }
+  .topbar { gap: var(--sp-2); padding: 0 var(--sp-3); }
+  .chips { gap: 4px; }
+  .chip { padding: 0 8px; }
+  .footbar { white-space: nowrap; overflow: hidden; }
+  .footbar span:first-child { display: none; }
+  /* the dot shape still tells the state; the words stay for screen readers */
+  .chip.ok .v, .chip.idle .v, .chip.fail .v { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
 
 /* ---------- sources & search ---------- */
 .page.wide { max-width: 1480px; }
@@ -253,7 +262,9 @@ input:disabled { opacity: .6; }
 
 .repolist { list-style: none; margin: 0; padding: var(--sp-2) var(--sp-4) var(--sp-3); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); }
 .repolist li { min-width: 0; }
-.reponame { font-weight: 600; }
+.reponame { display: block; padding: 0; border: 0; background: none; text-align: left; font-weight: 600; cursor: pointer; }
+.reponame:hover { text-decoration: underline; }
+.reponame.on { color: var(--select); }
 .repopath { color: var(--text-3); font-size: var(--fs-11); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .snaps { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .snap { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px; border-radius: var(--r-pill); cursor: pointer;

@@ -77,7 +77,11 @@ function HitRow({ h, rank, active, onOpen }: { h: SearchHit; rank: number; activ
 
 export function SourcesPage() {
   const [repos, setRepos] = useState<Repository[]>([]);
+  const [repoId, setRepoId] = useState<string | null>(null);
   const [snapId, setSnapId] = useState<string | null>(null);
+  const current = useRef<string | null>(null);
+  current.current = snapId;   // answers for a snapshot that is no longer selected are dropped
+  const indexJob = useRef<{ snap: string; job: string } | null>(null);
   const [detail, setDetail] = useState<SnapshotDetail | null>(null);
   const [path, setPath] = useState("");
   const [name, setName] = useState("");
@@ -94,20 +98,41 @@ export function SourcesPage() {
     try {
       const r = await api.repositories();
       setRepos(r);
-      if (!snapId) {
-        const last = r.flatMap((x) => x.snapshots ?? []).at(-1);
-        if (last) setSnapId(last.id);
-      }
-    } catch (e) { setErr(errorText(e)); }
-  }, [snapId]);
+      return r;
+    } catch (e) { setErr(errorText(e)); return []; }
+  }, []);
 
-  useEffect(() => { void load(); }, [load]);
+  const pickRepo = (r: Repository) => { setRepoId(r.id); pickSnap(r.snapshots?.at(-1)?.id ?? null); };
+  const pickSnap = (id: string | null) => { setSnapId(id); setDetail(null); setResult(null); setOpen(null); setShowExcluded(false); };
+
+  useEffect(() => { void load().then((r) => {   // open on the newest snapshot
+    const last = r.filter((x) => x.snapshots?.length).at(-1) ?? r.at(-1);
+    if (last) { setRepoId(last.id); setSnapId(last.snapshots?.at(-1)?.id ?? null); }
+  }); }, [load]);
+
+  const refresh = useCallback(async (id: string) => {
+    try { const d = await api.snapshot(id); if (current.current === id) setDetail(d); return d; }
+    catch (e) { if (current.current === id) setErr(errorText(e)); return null; }
+  }, []);
+  useEffect(() => { if (snapId) void refresh(snapId); }, [snapId, refresh]);
+
+  // Follow an index job from the stored status, so it also works after a reload or on another screen.
+  const indexing = detail?.index_status === "queued" || detail?.index_status === "indexing";
   useEffect(() => {
-    if (!snapId) return;
-    api.snapshot(snapId).then(setDetail).catch((e) => setErr(errorText(e)));
-  }, [snapId]);
+    if (!snapId || !indexing) return;
+    const t = window.setInterval(() => void refresh(snapId).then(async (d) => {
+      if (!d || d.index_status === "queued" || d.index_status === "indexing") return;
+      void load();
+      const j = indexJob.current;
+      if (d.index_status === "failed" && j?.snap === snapId) {
+        const job = await api.job(j.job).catch(() => null);
+        setErr(`색인 실패: ${job?.error?.message ?? "워커 로그를 확인하세요"}`);
+      }
+    }), 1000);
+    return () => window.clearInterval(t);
+  }, [snapId, indexing, refresh, load]);
 
-  const repoOf = useMemo(() => repos.find((r) => r.snapshots?.some((s) => s.id === snapId)) ?? repos[0], [repos, snapId]);
+  const repoOf = useMemo(() => repos.find((r) => r.id === repoId), [repos, repoId]);
 
   async function run<T>(label: string, f: () => Promise<T>): Promise<T | undefined> {
     setBusy(label); setErr(null);
@@ -115,31 +140,33 @@ export function SourcesPage() {
   }
 
   const register = () => run("register", async () => {
-    await api.createRepository(path.trim(), name.trim() || path.trim().split("/").filter(Boolean).at(-1) || "repo", regKey.key());
+    const r = await api.createRepository(path.trim(), name.trim() || path.trim().split("/").filter(Boolean).at(-1) || "repo", regKey.key());
     regKey.rotate(); setPath(""); setName(""); await load();
+    pickRepo(r);   // the next step, making a snapshot, must be for the repository just added
   });
 
   const snapshot = () => repoOf && run("snapshot", async () => {
     const s = await api.createSnapshot(repoOf.id, revision.trim(), snapKey.key());
-    snapKey.rotate(); setSnapId(s.id); await load();
+    snapKey.rotate(); pickSnap(s.id); await load();
   });
 
   const index = () => snapId && run("index", async () => {
     const job = await api.indexSnapshot(snapId, idxKey.key());
     idxKey.rotate();
-    for (let i = 0; i < 600; i++) {
-      const j = await api.job(job.id);
-      setDetail(await api.snapshot(snapId));
-      if (j.status === "completed") break;
-      if (j.status === "failed") throw new Error(`색인 실패: ${j.error?.message ?? ""}`);
-      await new Promise((r) => setTimeout(r, 1000));
-    }
-    await load();
+    indexJob.current = { snap: snapId, job: job.id };
+    await refresh(snapId); await load();
   });
 
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (busy !== "search") { setSlow(false); return; }
+    const t = window.setTimeout(() => setSlow(true), 2000);
+    return () => window.clearTimeout(t);
+  }, [busy]);
   const search = (query = q) => snapId && query.trim() && run("search", async () => {
     setQ(query); setOpen(null);
-    setResult(await api.search(snapId, query.trim()));
+    const r = await api.search(snapId, query.trim());
+    if (current.current === snapId) setResult(r);
   });
 
   const openHit = async (hit: SearchHit) => {
@@ -173,16 +200,17 @@ export function SourcesPage() {
             <ul className="repolist">
               {repos.map((r) => (
                 <li key={r.id}>
-                  <div className="reponame">{r.display_name}</div>
+                  <button className={`reponame${r.id === repoId ? " on" : ""}`} aria-pressed={r.id === repoId} onClick={() => pickRepo(r)}>{r.display_name}</button>
                   <div className="repopath mono" title={r.source_path}>{r.source_path}</div>
                   <div className="snaps">
                     {(r.snapshots ?? []).map((s) => (
-                      <button key={s.id} className={`snap${s.id === snapId ? " on" : ""}`} onClick={() => { setSnapId(s.id); setResult(null); setOpen(null); }}>
+                      <button key={s.id} className={`snap${s.id === snapId ? " on" : ""}`} onClick={() => { setRepoId(r.id); pickSnap(s.id); }}>
                         <span className="mono">{short(s.commit)}</span>
                         <span className={`dot ${INDEX_LABEL[s.index_status][1]}`} aria-hidden />
                         <span>{INDEX_LABEL[s.index_status][0]}</span>
                       </button>
                     ))}
+                    {!r.snapshots?.length && <span className="note">스냅샷 없음</span>}
                   </div>
                 </li>
               ))}
@@ -193,7 +221,7 @@ export function SourcesPage() {
                 <input value={path} onChange={(e) => setPath(e.target.value)} placeholder="/path/to/agent-service/samples/tz_cutoff" spellCheck={false} required />
               </label>
               <label>표시 이름
-                <input value={name} onChange={(e) => setName(e.target.value)} placeholder="tz_cutoff" />
+                <input value={name} onChange={(e) => setName(e.target.value)} placeholder="비우면 폴더 이름" maxLength={100} />
               </label>
               <button className="btn" disabled={busy !== null || !path.trim()}>{busy === "register" ? "등록 중…" : "등록"}</button>
             </form>
@@ -203,14 +231,17 @@ export function SourcesPage() {
             <section className="panel">
               <div className="panelhead"><h2>스냅샷 만들기</h2><span className="meta">{repoOf.display_name}</span></div>
               <form className="form row" onSubmit={(e) => { e.preventDefault(); void snapshot(); }}>
-                <label>revision<input className="mono" value={revision} onChange={(e) => setRevision(e.target.value)} spellCheck={false} /></label>
-                <button className="btn" disabled={busy !== null}>{busy === "snapshot" ? "고정 중…" : "고정"}</button>
+                <label>커밋·브랜치·태그<input className="mono" value={revision} onChange={(e) => setRevision(e.target.value)} spellCheck={false} maxLength={100} required /></label>
+                <button className="btn" disabled={busy !== null || !revision.trim()}>{busy === "snapshot" ? "고정 중…" : "고정"}</button>
               </form>
             </section>
           )}
         </aside>
 
         <div className="stack">
+          {repoOf && !snapId && (
+            <section className="panel"><p className="pad note">{repoOf.display_name}에는 아직 스냅샷이 없어요. 왼쪽 “스냅샷 만들기”에서 커밋을 고정한 뒤 색인하면 검색하고 조사할 수 있어요.</p></section>
+          )}
           {detail && status && (
             <section className="panel">
               <div className="snaphead">
@@ -222,8 +253,8 @@ export function SourcesPage() {
                 </div>
                 <div className="snapact">
                   <span className={`chip ${status[1] === "live" ? "wait" : status[1]}`}><span className={`dot ${status[1]}`} aria-hidden />{status[0]}</span>
-                  <button className="btn" onClick={() => void index()} disabled={busy !== null || detail.index_status === "indexing" || detail.index_status === "queued"}>
-                    {busy === "index" ? "색인 중…" : ready ? "다시 색인" : "색인"}
+                  <button className="btn" onClick={() => void index()} disabled={busy !== null || indexing}>
+                    {busy === "index" || indexing ? "색인 중…" : ready ? "다시 색인" : "색인"}
                   </button>
                 </div>
               </div>
@@ -242,10 +273,11 @@ export function SourcesPage() {
 
           <section className="panel">
             <form className="searchbar" onSubmit={(e) => { e.preventDefault(); void search(); }}>
-              <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={ready ? "한국어·영어로 질문하거나 함수 이름을 넣어 보세요" : "먼저 스냅샷을 색인하세요"}
-                disabled={!ready} aria-label="검색어" />
+              <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={ready ? "한국어·영어로 질문하거나 함수 이름을 넣어 보세요" : indexing ? "색인이 끝나면 검색할 수 있어요" : "먼저 스냅샷을 색인하세요"}
+                disabled={!ready} maxLength={300} aria-label="검색어" />
               <button className="btn primary" disabled={!ready || busy !== null || !q.trim()}>{busy === "search" ? "찾는 중…" : "검색"}</button>
             </form>
+            {slow && <p className="note" role="status">첫 검색은 임베딩 모델을 불러오느라 10초 넘게 걸릴 수 있어요.</p>}
             {ready && !result && (
               <div className="examples">{EXAMPLES.map((x) => <button key={x} className="chip" onClick={() => void search(x)}>{x}</button>)}</div>
             )}
