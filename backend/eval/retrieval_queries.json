@@ -1,0 +1,23 @@
+{
+  "note": "합성(synthetic) 질의 18개. 통제 샘플 3개 저장소에 대해 작성자가 정답 경로를 정한 소규모 세트다. 질의 40개짜리 평가셋은 corpus_queries.json에 있다.",
+  "queries": [
+    {"sample": "tz_cutoff", "q": "보고 기준일은 UTC 자정에 끊는다", "expect": ["docs/reporting.md"]},
+    {"sample": "tz_cutoff", "q": "report_date", "expect": ["report/cutoff.py"]},
+    {"sample": "tz_cutoff", "q": "datetime.fromtimestamp local timezone", "expect": ["report/cutoff.py"]},
+    {"sample": "tz_cutoff", "q": "FIXED_INSTANT 고정 시각 상수", "expect": ["tests/test_report.py", "docs/reporting.md"]},
+    {"sample": "tz_cutoff", "q": "daily buckets group events by day", "expect": ["report/cutoff.py", "tests/test_report.py"]},
+    {"sample": "tz_cutoff", "q": "assert '2026-03-01' == '2026-02-28' test_daily_cutoff", "expect": ["tests/test_report.py"]},
+    {"sample": "unit_conversion", "q": "timeout milliseconds to seconds", "expect": ["units/convert.py", "docs/configuration.md"]},
+    {"sample": "unit_conversion", "q": "타임아웃은 밀리초 단위", "expect": ["docs/configuration.md"]},
+    {"sample": "unit_conversion", "q": "timeout_seconds", "expect": ["units/convert.py"]},
+    {"sample": "unit_conversion", "q": "backoff schedule exponential retry", "expect": ["units/convert.py", "tests/test_units.py"]},
+    {"sample": "unit_conversion", "q": "test_ms_to_seconds 2.5", "expect": ["tests/test_units.py"]},
+    {"sample": "unit_conversion", "q": "HTTP 라이브러리에 넘기기 전에 초로 변환", "expect": ["docs/configuration.md"]},
+    {"sample": "insufficient_evidence", "q": "restock_needed", "expect": ["inventory/stock.py"]},
+    {"sample": "insufficient_evidence", "q": "on hand minus reserved below minimum", "expect": ["inventory/stock.py"]},
+    {"sample": "insufficient_evidence", "q": "재고 보충 필요 여부", "expect": ["inventory/stock.py", "tests/test_stock.py"]},
+    {"sample": "insufficient_evidence", "q": "test_restock_needed", "expect": ["tests/test_stock.py"]},
+    {"sample": "insufficient_evidence", "q": "inventory helpers", "expect": ["inventory/stock.py"]},
+    {"sample": "insufficient_evidence", "q": "reserved stock", "expect": ["inventory/stock.py", "tests/test_stock.py"]}
+  ]
+}
