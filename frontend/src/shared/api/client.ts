@@ -1,4 +1,4 @@
-import type { Approval, CanvasLayout, ErrorEnvelope, Experiment, ExperimentPreview, ExperimentView, GraphSnapshot, Impact, PatchView, SourceUsage, Health, Job, Repository, RunDetail, RunListItem, RunSummary, SearchResult, Snapshot, SnapshotDetail, SourceContent } from "./types";
+import type { Approval, ChatEvent, ChatTurn, CanvasLayout, ErrorEnvelope, Experiment, ExperimentPreview, ExperimentView, GraphSnapshot, Impact, PatchView, SourceUsage, Health, Job, Repository, RunDetail, RunListItem, RunSummary, SearchResult, Snapshot, SnapshotDetail, SourceContent } from "./types";
 
 export class ApiError extends Error {
   constructor(public status: number, public envelope: ErrorEnvelope | null) {
@@ -97,4 +97,31 @@ export function errorText(e: unknown): string {
   }
   if (e instanceof TypeError) return "API 서버에 연결할 수 없어요. `make start`로 켜져 있는지 확인하세요.";
   return e instanceof Error ? e.message : "알 수 없는 오류";
+}
+
+/** Chat answers stream as server-sent events over a POST, so EventSource cannot be used: read the body.
+ * Errors found before the stream starts (model not ready, bad request) come back as an envelope. */
+export async function chatStream(body: { messages: ChatTurn[]; snapshot_id?: string }, signal: AbortSignal, on: (e: ChatEvent) => void): Promise<void> {
+  const res = await fetch(PREFIX + "/chat", {
+    method: "POST", signal, credentials: "same-origin",
+    headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok || !res.body) throw new ApiError(res.status, envelope(parseBody(await res.text())));
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buf = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += value;
+    let cut: number;
+    while ((cut = buf.indexOf("\n\n")) >= 0) {
+      const block = buf.slice(0, cut); buf = buf.slice(cut + 2);
+      for (const line of block.split("\n")) {
+        if (!line.startsWith("data: ")) continue;
+        const e = parseBody(line.slice(6));
+        if (e && typeof e === "object" && "type" in e) on(e as ChatEvent);
+      }
+    }
+  }
 }

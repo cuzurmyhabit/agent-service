@@ -13,6 +13,7 @@ from psycopg_pool import PoolTimeout
 from starlette.concurrency import run_in_threadpool
 
 from agent_service import __version__
+from agent_service.api.routes.chat import router as chat_router
 from agent_service.api.routes.experiments import router as experiments_router
 from agent_service.api.routes.impact import router as impact_router
 from agent_service.api.routes.patches import router as patches_router
@@ -86,6 +87,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(patches_router, prefix=prefix)
     app.include_router(experiments_router, prefix=prefix)
     app.include_router(impact_router, prefix=prefix)
+    app.include_router(chat_router, prefix=prefix)
 
     @app.api_route(f"{prefix}/{{rest:path}}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
     async def _api_not_found(rest: str):

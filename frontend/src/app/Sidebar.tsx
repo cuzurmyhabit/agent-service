@@ -1,5 +1,5 @@
 import type { Health, Repository, RunListItem } from "@/shared/api/types";
-import { IconFolder, IconMoon, IconPlus, IconPulse, IconSun, Logo } from "@/shared/components/Icons";
+import { IconChat, IconFolder, IconMoon, IconPlus, IconPulse, IconSun, Logo } from "@/shared/components/Icons";
 import { repoName, runLabel, when } from "@/features/runs/runs";
 import type { View } from "./App";
 
@@ -33,6 +33,7 @@ export function Sidebar({ loaded, runs, repos, selected, view, health, healthErr
         </button>
       </div>
       <button className={`newbtn${view === "new" ? " on" : ""}`} onClick={onNew}><IconPlus /> 새 조사</button>
+      <button className={`sidelink chatlink${view === "chat" ? " on" : ""}`} onClick={() => onGo("chat")}><IconChat /> 모델에게 질문하기</button>
 
       <div className="sidelabel">조사 기록</div>
       <ul className="sideruns">

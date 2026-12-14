@@ -155,3 +155,12 @@ export interface SourceUsage {
   evidence_groups: { source_id: string; path: string; evidence: string[]; text: string }[];
   model_calls: number; counts: { read_requests: number; tool_steps: number; fresh_executions: number; reused_executions: number }; note: string;
 }
+
+// ---------- chat ----------
+export interface ChatTurn { role: "user" | "assistant"; content: string }
+export interface ChatSource { alias: string; source_version_id: string; path: string; start_line: number; end_line: number }
+export type ChatEvent =
+  | { type: "start"; model_id: string; dropped_turns: number; sources: ChatSource[] }
+  | { type: "delta"; text: string }
+  | { type: "done"; truncated: boolean; prompt_tokens?: number; output_tokens?: number; input_tokens?: number }
+  | { type: "error"; code: string; message: string; retryable: boolean };

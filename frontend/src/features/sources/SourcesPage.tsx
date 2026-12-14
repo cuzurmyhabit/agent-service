@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, errorText, newKey } from "@/shared/api/client";
+import { IconClose } from "@/shared/components/Icons";
 import type { Repository, SearchHit, SearchResult, Snapshot, SnapshotDetail, SourceContent } from "@/shared/api/types";
 
 export const KIND_LABEL: Record<string, string> = { code: "코드", test: "테스트", document: "문서", config: "설정", log: "로그" };
@@ -35,7 +36,7 @@ export function SourceViewer({ hit, content, onClose }: { hit: LineRange; conten
             </span>
           )}
         </div>
-        <button className="iconbtn" onClick={onClose} aria-label="원본 닫기">✕</button>
+        <button className="iconbtn" onClick={onClose} aria-label="원본 닫기"><IconClose /></button>
       </div>
       {!content ? <p className="pad note">불러오는 중…</p> : (
         <pre className="code" tabIndex={0}>
@@ -190,7 +191,7 @@ export function SourcesPage({ onChanged }: { onChanged?: () => void } = {}) {
       <h1 className="title">저장소</h1>
       <p className="lede">조사할 Git 저장소 폴더를 추가하세요. 커밋 하나를 고정해서 읽기 때문에, 조사하는 동안 파일을 고쳐도 결과가 섞이지 않아요. 코드는 이 Mac 밖으로 나가지 않아요.</p>
 
-      {err && <div className="alert" role="alert"><span className="dot fail" aria-hidden /> {err}<button className="iconbtn" onClick={() => setErr(null)} aria-label="닫기">✕</button></div>}
+      {err && <div className="alert" role="alert"><span className="dot fail" aria-hidden /> {err}<button className="iconbtn" onClick={() => setErr(null)} aria-label="닫기"><IconClose /></button></div>}
 
       <div className="srcgrid">
         <aside className="stack">
