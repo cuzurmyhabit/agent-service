@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, WROTE, api, errorText } from "@/shared/api/client";
 import type { Health, Repository, RunListItem } from "@/shared/api/types";
+import { ChatPage } from "@/features/chat/ChatPage";
 import { ReadinessPage } from "@/features/readiness/ReadinessPage";
 import { NewRunPage } from "@/features/runs/NewRunPage";
 import { RunView, type RunTab } from "@/features/runs/RunsPage";
@@ -9,7 +10,7 @@ import { Sidebar } from "./Sidebar";
 
 /** Screens: a new investigation, one investigation (with its tabs), repositories, system status.
  * The old hashes (#runs, #sources, #readiness) still open the matching screen. */
-export type View = "new" | RunTab | "repos" | "status";
+export type View = "new" | "chat" | RunTab | "repos" | "status";
 const TABS: RunTab[] = ["run", "canvas", "compare", "impact"];
 const ALIAS: Record<string, View> = { runs: "run", sources: "repos", readiness: "status" };
 
@@ -18,7 +19,7 @@ function readView(run: string | null): View {
   const h = location.hash.slice(1);
   const v = (ALIAS[h] ?? h) as View;
   if (TABS.includes(v as RunTab)) return run ? v : "new";
-  if (v === "new" || v === "repos" || v === "status") return v;
+  if (v === "new" || v === "chat" || v === "repos" || v === "status") return v;
   return run ? "run" : "new";
 }
 
@@ -79,14 +80,15 @@ export function App() {
   }, [refreshHealth, loadLists, busy]);
 
   const current = runs.find((r) => r.id === runId);
-  const main = view === "repos" ? <SourcesPage onChanged={loadLists} />
+  const main = view === "chat" ? <ChatPage repos={repos} health={health} />
+    : view === "repos" ? <SourcesPage onChanged={loadLists} />
     : view === "status" ? <ReadinessPage health={health} error={healthErr} />
     : view === "new" || !runId ? <NewRunPage loaded={loaded} repos={repos} health={health} healthErr={healthErr} onCreated={(id) => { void loadLists(); go("run", id); }} onGo={go} />
     : <RunView key={runId} id={runId} tab={view} listItem={current} repos={repos} onTab={(t) => go(t)} onChanged={loadLists} />;
 
   return (
     <div className="shell">
-      <Sidebar loaded={loaded} runs={runs} repos={repos} selected={view === "new" || view === "repos" || view === "status" ? null : runId} view={view}
+      <Sidebar loaded={loaded} runs={runs} repos={repos} selected={view === "new" || view === "chat" || view === "repos" || view === "status" ? null : runId} view={view}
         health={health} healthErr={healthErr} listErr={listErr} theme={theme}
         onNew={() => go("new", null)} onOpen={(id) => go("run", id)} onGo={(v) => go(v, null)}
         onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))} />
