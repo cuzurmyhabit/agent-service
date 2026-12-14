@@ -26,6 +26,7 @@ from datetime import datetime
 
 from agent_service.core.errors import AgentServiceError, Code, ErrorDetail
 from agent_service.core.hashing import canonical_hash
+from agent_service.core.text import split_lines
 
 TEST_PATH = re.compile(r"(^|/)(tests?/|conftest\.py$|test_[^/]*\.py$|[^/]*_test\.py$)")
 # Ways to make a failing test "pass" without fixing the cause.
@@ -45,22 +46,54 @@ def is_test_path(path: str) -> bool:
     return bool(TEST_PATH.search(path))
 
 
-def edit_model_schema(source_aliases: list[str]) -> dict:
-    """Decoding schema for one ModelEditProposal call: only this call's editable aliases."""
-    return {
-        "type": "object",
-        "properties": {
-            "source_alias": {"type": "string", "enum": source_aliases},
+def anchors(text: str, shown: set[int] | None = None, exclude: set[str] | None = None) -> list[str]:
+    """Exact pieces of the file a proposal can replace: every (shown) line, with the lines above it when the line
+    alone is not unique. Offering these as the only choices keeps a small model from miscopying `old_text`."""
+    rows = split_lines(text)
+    out: list[str] = []
+    for i, ln in enumerate(rows):
+        if not ln.strip() or (shown is not None and i + 1 not in shown) or ln.strip() in (exclude or set()):
+            continue
+        for first in range(i, max(-1, i - 4), -1):
+            piece = "\n".join(rows[first:i + 1])
+            if text.count(piece) == 1:
+                out.append(piece)
+                break
+    return list(dict.fromkeys(out))
+
+
+def fit_new_text(old_text: str, new_text: str) -> str:
+    """The same code at the indentation of the text it replaces (models often drop the leading spaces)."""
+    def indent(s: str) -> str:
+        first = next((ln for ln in s.split("\n") if ln.strip()), "")
+        return first[:len(first) - len(first.lstrip())]
+
+    new_text = new_text.rstrip("\n") if not old_text.endswith("\n") else new_text
+    old_i, new_i = indent(old_text), indent(new_text)
+    if new_text.strip() and old_i.startswith(new_i) and old_i != new_i:
+        extra = old_i[len(new_i):]
+        return "\n".join(extra + ln if ln.strip() else ln for ln in new_text.split("\n"))
+    return new_text
+
+
+def edit_model_schema(choices: dict[str, list[str]]) -> dict:
+    """Decoding schema for one ModelEditProposal call: this call's editable aliases. `old_text` is free text, or one of
+    the listed lines of that file (an empty list: free). Free text finds the right place more often (measured); the list
+    is for a retry after a miscopied or repeated edit. The reason comes last: asking for it first made the edits worse."""
+    def variant(alias: str, lines: list[str]) -> dict:
+        old = {"enum": lines} if lines else {"type": "string", "minLength": 1, "maxLength": 4096}
+        props = {
+            "source_alias": {"const": alias},
             "edits": {"type": "array", "minItems": 1, "maxItems": MAX_EDITS, "items": {
                 "type": "object",
-                "properties": {"old_text": {"type": "string", "minLength": 1, "maxLength": 4096},
-                               "new_text": {"type": "string", "maxLength": 2048}},
+                "properties": {"old_text": old, "new_text": {"type": "string", "maxLength": 2048}},
                 "required": ["old_text", "new_text"], "additionalProperties": False}},
-            "rationale_summary": {"type": "string", "maxLength": 300},
-        },
-        "required": ["source_alias", "edits", "rationale_summary"],
-        "additionalProperties": False,
-    }
+            "rationale_summary": {"type": "string", "minLength": 1, "maxLength": 300},
+        }
+        return {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
+
+    variants = [variant(a, lines) for a, lines in sorted(choices.items())]
+    return variants[0] if len(variants) == 1 else {"anyOf": variants}
 
 
 @dataclass(frozen=True)
@@ -97,6 +130,16 @@ def parse_edit(raw: str, aliases: set[str]) -> EditProposal:
         raise AgentServiceError(Code.MODEL_PROTOCOL_INVALID, f"수정안 출력이 계약을 어겼습니다: {exc}"[:300], http_status=422) from exc
 
 
+def unchanged_lines(raw: str) -> list[str]:
+    """The lines of a proposal that changes nothing (new equals old), else empty. A whole block says nothing about
+    which of its lines was meant, so only single-line edits count."""
+    try:
+        pairs = [(e["old_text"], fit_new_text(e["old_text"], e["new_text"])) for e in json.loads(raw)["edits"]]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return []
+    return [o.strip() for o, _ in pairs if "\n" not in o.strip()] if pairs and all(o == n for o, n in pairs) else []
+
+
 def _parse_edit(raw: str, aliases: set[str]) -> EditProposal:
     import json
 
@@ -117,6 +160,7 @@ def _parse_edit(raw: str, aliases: set[str]) -> EditProposal:
         old, new = e["old_text"], e["new_text"]
         if not isinstance(old, str) or not isinstance(new, str) or not old:
             raise ValueError("old_text·new_text는 문자열이고 old_text는 비어 있지 않아야 합니다")
+        new = fit_new_text(old, new)
         if old == new:
             raise ValueError("old_text와 new_text가 같습니다")
         pairs.append((old, new))
@@ -171,6 +215,9 @@ def apply_edits(path: str, before: str, edits: list[tuple[str, str]] | tuple[tup
     spans: list[tuple[int, int, str]] = []
     for i, (old_text, new_text) in enumerate(edits):
         n = before.count(old_text)
+        if n == 0 and new_text.strip() and new_text.strip() in before:   # a misremembered "before", and the real line as the fix
+            raise _reject("new_text가 지금 파일에 있는 코드와 똑같아 바뀌는 것이 없습니다. 실패는 바로 이 코드에서 나므로 이 코드를 old_text로 쓰고 new_text를 다르게 쓰세요.",
+                          "new_text", "different from the current file", new_text.strip()[:200], code=Code.PATCH_ANCHOR_AMBIGUOUS)
         if n != 1:
             label = f"edits[{i}].old_text" if len(edits) > 1 else "old_text"
             raise AgentServiceError(Code.PATCH_ANCHOR_AMBIGUOUS, "old_text가 정확히 한 곳과 일치하지 않습니다. 퍼지 매칭으로 적용하지 않습니다.",
@@ -209,6 +256,11 @@ def apply_edits(path: str, before: str, edits: list[tuple[str, str]] | tuple[tup
 def same_behaviour(a: str, b: str) -> bool:
     """Both texts parse to the same program: only comments, parentheses or layout differ."""
     return ast.dump(ast.parse(a)) == ast.dump(ast.parse(b))
+
+
+def removed_lines(diff: str) -> list[str]:
+    """Original lines a diff replaces or deletes (stripped)."""
+    return [ln[1:].strip() for ln in diff.splitlines() if ln.startswith("-") and not ln.startswith("---") and ln[1:].strip()]
 
 
 def changed_lines_text(diff: str, limit: int = 400) -> str:

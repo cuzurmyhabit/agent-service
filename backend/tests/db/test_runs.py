@@ -442,6 +442,16 @@ def test_only_finish_or_ask_after_three_steps_without_new_evidence(client, snaps
     assert "지금 근거로 finish" in fake.calls[4][0]["content"]
 
 
+def test_reading_a_part_of_known_lines_is_not_new_evidence(client, snapshot):
+    run = new_run(client, snapshot)
+    fake = FakeModel.from_outputs([HYP, d(action="read_source", target_alias="S1", line_start=5, line_end=9), d(action="finish"), DIAG_NO])
+    drain(lambda ctx: fake)
+    rows = sql("SELECT start_line, end_line FROM app.evidence e JOIN app.source_versions s ON s.id=e.source_version_id WHERE run_id=%s "
+               "AND s.path='tests/test_report.py' ORDER BY 1", run["id"])
+    assert (5, 9) not in rows and (4, 12) in rows
+    assert "새 근거 없음 (이미 있는 근거" in fake.calls[2][1]["content"]
+
+
 def test_short_database_outage_replays_the_job_instead_of_failing_the_run(client, snapshot):
     run = new_run(client, snapshot)
 

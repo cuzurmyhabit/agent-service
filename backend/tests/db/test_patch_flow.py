@@ -416,3 +416,46 @@ def test_edits_that_change_nothing_or_repeat_a_failure_are_refused_without_runni
     assert "epoch_seconds + 1" in seen[0]   # the model is told what already failed
     report = detail(client, run["id"])["run"]["report_text"]
     assert "서버 검사에서 거절" in report and "동작이 바뀌지 않는" in report
+
+
+def test_a_reproduced_failure_gets_a_second_verdict(client, repo):
+    """The model reproduced the failure itself and still said "insufficient": the fact is put in front of it once more."""
+    fake = ScriptFake.from_outputs([HYP, d(action="run_repro", test_ids=TESTS), d(action="finish"), DIAG_NO, DIAG_OK, GOOD_EDIT])
+    ex = FakeExecutor(tz_rule)
+    r = client.post("/api/v1/runs", json={"snapshot_id": repo["snapshot"]["id"], "log_text": LOG, "test_profile_id": "pytest_sample_v1",
+                                           "test_ids": TESTS}, headers=key())
+    drain(lambda ctx: fake, lambda ctx: ex)
+    assert detail(client, r.json()["id"])["run"]["status"] == "waiting_approval"
+    assert [c.purpose for c in ex.calls].count("repro") == 1 and "앞선 판단은 근거 부족" in fake.calls[4][1]["content"]
+
+
+def test_a_log_about_tests_this_snapshot_does_not_have_says_so(client, repo):
+    """A log from another commit: the run must say that instead of showing a runner error."""
+    log = LOG.replace("tests/test_report.py", "tests/test_gone.py")
+    fake = ScriptFake.from_outputs([HYP, d(action="request_input", question="어느 커밋의 로그인가요?")])
+    ex = FakeExecutor(tz_rule)
+    r = client.post("/api/v1/runs", json={"snapshot_id": repo["snapshot"]["id"], "log_text": log, "test_profile_id": "pytest_sample_v1", "test_ids": []},
+                    headers=key())
+    drain(lambda ctx: fake, lambda ctx: ex)
+    run = detail(client, r.json()["id"])["run"]
+    msgs = [m for (m,) in sql("SELECT payload->>'message' FROM app.run_events WHERE run_id=%s ORDER BY seq", run["id"])]
+    assert any("이 스냅샷에 없음: tests/test_gone.py::test_daily_cutoff" in m for m in msgs)
+    assert "이 스냅샷에 없음" in fake.calls[1][1]["content"]   # the model knows it too
+    assert run["status"] == "waiting_input" and not ex.calls     # nothing to run, so asking is right
+
+
+@pytest.mark.parametrize("fixes", [True, False])
+def test_a_reproduced_failure_lets_the_tests_judge_an_unsure_model(client, repo, fixes):
+    """"Insufficient" twice, although the failure reproduces and a hypothesis exists: one edit is tried in isolation."""
+    unsure = DIAG_NO | {"primary_hypothesis": "H1"}
+    wrong = [edit(FIX_OLD, f"    return datetime.fromtimestamp(epoch_seconds + {i}).date()") for i in (1, 2, 3)]
+    fake = ScriptFake.from_outputs([HYP, d(action="run_repro", test_ids=TESTS), d(action="finish"), unsure, unsure, *([GOOD_EDIT] if fixes else wrong)])
+    r = client.post("/api/v1/runs", json={"snapshot_id": repo["snapshot"]["id"], "log_text": LOG, "test_profile_id": "pytest_sample_v1",
+                                           "test_ids": TESTS}, headers=key())
+    drain(lambda ctx: fake, lambda ctx: FakeExecutor(tz_rule))
+    run = detail(client, r.json()["id"])["run"]
+    if fixes:
+        assert run["status"] == "waiting_approval"
+    else:   # nothing passed: the model's own verdict stands
+        assert run["status"] == "inconclusive" and "진단: 근거 부족" in run["report_text"]
+        assert "수정 전과 실제 값이 똑같음" not in run["report_text"]

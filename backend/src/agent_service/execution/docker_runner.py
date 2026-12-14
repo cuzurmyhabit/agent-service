@@ -91,6 +91,14 @@ class ExecResult:
     executor: str = "docker"
 
 
+OUTCOME_LABEL = {"passed": "통과", "failed": "실패", "timeout": "시간 초과", "resource_limit": "자원 한도", "infrastructure_error": "실행 오류"}
+
+
+def outcome_text(res: ExecResult) -> str:
+    """One word for people; pytest's exit 4 with our fixed command means that a requested test does not exist."""
+    return "테스트를 찾지 못함" if res.exit_code == 4 else OUTCOME_LABEL.get(res.outcome, res.outcome)
+
+
 def command_argv(test_ids: list[str]) -> list[str]:
     return ["python", "-m", "pytest", "-p", "no:cacheprovider", "-q", "-rA", "--color=no", "--no-header", *test_ids]
 

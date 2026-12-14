@@ -32,7 +32,7 @@ from agent_service.agent import prompt_context as ctxb
 from agent_service.agent import tools as registry
 from agent_service.core.config import Settings
 from agent_service.core.errors import AgentServiceError, Code
-from agent_service.domain.actions import AliasEntry, CallScope, action_guide
+from agent_service.domain.actions import ACTION_LABEL, AliasEntry, CallScope, action_guide
 from agent_service.domain.hypotheses import (
     Diagnosis,
     diagnosis_schema,
@@ -61,6 +61,7 @@ class State(TypedDict, total=False):
     pending: dict | None
     stop_reason: str | None
     repro_done: list[str]
+    missing_tests: list[str]   # failing tests of the log whose file is not in this snapshot
     reproduced: bool    # an isolated run showed the reported failure
     rechecked: bool     # reproduction tried after a first "insufficient evidence"
     diagnosis: dict | None
@@ -68,6 +69,8 @@ class State(TypedDict, total=False):
     patch_id: str | None
     patch_valid: bool
     patch_feedback: list[str]
+    patch_from_list: bool         # the next proposal picks `old_text` from the file's real lines
+    patch_dead_lines: list[str]   # lines not offered again: changing them was already refused as a repeat
     approval: dict | None
     apply_outcome: str | None
 
@@ -115,6 +118,12 @@ async def _load(deps: Deps, run_id: str) -> tuple[dict, list[dict], list[dict], 
     return run, ev, hy, log
 
 
+def _tests(run: dict, log: str, state: State) -> list[str]:
+    """Failing tests that can be run here: the ones given with the run, else those of the log that the snapshot has."""
+    missing = set(state.get("missing_tests") or [])
+    return [t for t in (list(run["test_ids"]) or ctxb.failing_tests(log)) if t not in missing]
+
+
 def _context_input(run: dict, ev: list[dict], hy: list[dict], log: str, state: State, sources=(), remaining=None) -> ctxb.ContextInput:
     cited = {str(x) for h in hy for x in h["evidence_ids"]}
     return ctxb.ContextInput(
@@ -156,6 +165,8 @@ async def _source_aliases(deps: Deps, run: dict, ev: list[dict], log: str) -> di
 
 # ---------- graph ----------
 
+MISSING_TESTS = "로그의 실패 테스트가 이 스냅샷에 없음: {} — 다른 커밋의 로그이거나 커밋되지 않은 파일일 수 있음"
+
 def build_graph(deps: Deps, checkpointer=None):
     s = deps.settings
     target = s.model.input_target_tokens
@@ -177,7 +188,7 @@ def build_graph(deps: Deps, checkpointer=None):
         await _once(deps, run_id, "prepare", "tool", "prepare", {}, _noop, commit)
         return {"step": state.get("step", 0), "model_calls": state.get("model_calls", 0), "invalid_streak": 0, "stale": 0,
                 "notes": state.get("notes", []), "user_inputs": state.get("user_inputs", []), "pending": None, "stop_reason": None,
-                "repro_done": [], "reproduced": False, "rechecked": False, "diagnosis": None, "patch_round": 0, "patch_id": None, "patch_valid": False, "patch_feedback": [],
+                "repro_done": [], "missing_tests": [], "reproduced": False, "rechecked": False, "diagnosis": None, "patch_round": 0, "patch_id": None, "patch_valid": False, "patch_feedback": [], "patch_dead_lines": [], "patch_from_list": False,
                 "approval": None, "apply_outcome": None}
 
     async def retrieve(state: State) -> State:
@@ -188,6 +199,10 @@ def build_graph(deps: Deps, checkpointer=None):
         query = (" ".join(tests[:3]) + " " + " ".join(ln.strip() for ln in keep if "assert" in ln.lower() or "error" in ln.lower()))[:300].strip()
         query = query or log.strip()[:300]
 
+        async with deps.pool.connection() as conn:
+            srcs = {x["path"]: x for x in await store.snapshot_sources(conn, run["snapshot_id"])}
+        missing = [t for t in tests if t.split("::", 1)[0] not in srcs]
+
         async def compute():
             emb = await asyncio.to_thread(deps.embedder)   # a first load takes seconds: keep cancel and lease polling alive
             async with deps.pool.connection() as conn:
@@ -197,8 +212,7 @@ def build_graph(deps: Deps, checkpointer=None):
                     found += (await registry.find(conn, str(run["snapshot_id"]), sym, emb, s, limit=3, exact_only=True))[:1]
                 found += await registry.find(conn, str(run["snapshot_id"]), query, emb, s, limit=s.retrieval.context_documents + 2)
                 # Lines the log points at (e.g. the failing assert) inside the snapshot.
-                srcs = {x["path"]: x for x in await store.snapshot_sources(conn, run["snapshot_id"])}
-                for path, line in ctxb.mentioned_paths(log)[:2]:
+                for path, line in ctxb.failing_lines(log)[:2]:
                     src = srcs.get(path)
                     if src and 1 <= line <= src["line_count"]:
                         a, b = max(1, line - 4), min(src["line_count"], line + 4)
@@ -207,11 +221,16 @@ def build_graph(deps: Deps, checkpointer=None):
 
         async def commit(conn, found):
             await _phase(conn, run_id, "retrieve", "초기 검색: " + query[:120])
-            r = await registry.commit_ranges(conn, run_id, found, "retrieve", s.retrieval.context_documents + 3)
+            if missing:
+                await _phase(conn, run_id, "retrieve", MISSING_TESTS.format(", ".join(missing)[:300]))
+            r = await registry.commit_ranges(conn, run_id, found, "retrieve", s.retrieval.context_documents + 4)
             return {"query": query, **r}
 
         r = await _once(deps, run_id, "retrieve", "tool", "search_context", {"query": query}, compute, commit)
-        return {"notes": state["notes"] + [f"초기 검색 '{r['query'][:60]}' → " + (", ".join(r["new"]) or "새 근거 없음")]}
+        notes = [f"초기 검색 '{r['query'][:60]}' → " + (", ".join(r["new"]) or "새 근거 없음")]
+        if missing:
+            notes.append(MISSING_TESTS.format(", ".join(missing)[:300]))
+        return {"missing_tests": missing, "notes": state["notes"] + notes}
 
     async def hypothesize(state: State) -> State:
         run_id = state["run_id"]
@@ -264,10 +283,9 @@ def build_graph(deps: Deps, checkpointer=None):
         run, ev, hy, log = await _load(deps, run_id)
         srcs = await _source_aliases(deps, run, ev, log)
         allowed = set(registry.M2_ACTIONS) | ({"run_repro"} if deps.executor is not None else set())
-        if deps.executor is not None and not (run["test_ids"] or ctxb.failing_tests(log)):
-            allowed.discard("run_repro")
-        if set(state.get("repro_done", [])) >= set(run["test_ids"] or ctxb.failing_tests(log)):
-            allowed.discard("run_repro")  # same tests already reproduced in this run
+        tests = _tests(run, log, state)
+        if set(state.get("repro_done", [])) >= set(tests):
+            allowed.discard("run_repro")  # nothing to run, or the same tests already ran in this run
         # Ask a person only for what this installation cannot find out. Once the failure reproduces in isolation, code, tests
         # and environment are all here; before trying, a question about the code would just stop the run.
         tried = bool(state.get("repro_done"))
@@ -286,7 +304,7 @@ def build_graph(deps: Deps, checkpointer=None):
         aliases = {a: AliasEntry(alias=a, kind="source", entity_id=str(x["id"]), line_count=x["line_count"]) for a, x in srcs.items()}
         aliases |= {e["alias"]: AliasEntry(alias=e["alias"], kind="evidence", entity_id=str(e["id"])) for e in ev}
         aliases |= {h["alias"]: AliasEntry(alias=h["alias"], kind="hypothesis", entity_id=str(h["id"])) for h in hy}
-        scope = CallScope(allowed_actions=frozenset(allowed), aliases=aliases, known_test_ids=frozenset(run["test_ids"] or ctxb.failing_tests(log)))
+        scope = CallScope(allowed_actions=frozenset(allowed), aliases=aliases, known_test_ids=frozenset(tests))
         ci = _context_input(run, ev, hy, log, state, [(a, x["path"], x["line_count"]) for a, x in srcs.items()], max_actions - step)
         guide = action_guide(scope) + "\n원본 파일 별칭: " + ", ".join(f"{a}={x['path']}({x['line_count']}줄)" for a, x in srcs.items()) + stale_note
         built = ctxb.build(ci, guide, "다음 행동 하나를 고르세요. 코드·설정·테스트 결과는 묻지 말고 허용된 행동으로 직접 확인합니다. 근거가 충분하면 finish"
@@ -308,7 +326,7 @@ def build_graph(deps: Deps, checkpointer=None):
             if d["action"] == "read_source":
                 src = srcs[d["target_alias"]]
                 resolved = {"source_version_id": str(src["id"]), "path": src["path"]}
-            await _phase(conn, run_id, "decide", f"행동 {step + 1}: {d['action']} — {d['rationale_summary'][:120]}")
+            await _phase(conn, run_id, "decide", f"행동 {step + 1}: {ACTION_LABEL.get(d['action'], d['action'])} — {d['rationale_summary'][:120]}")
             return {"decision": d, "resolved": resolved, "attempts": out.attempts}
 
         r = await _once(deps, run_id, key, "model", "decide", {"messages": built.messages}, compute, commit)
@@ -342,12 +360,13 @@ def build_graph(deps: Deps, checkpointer=None):
                 discard(ws)
 
         async def commit(conn, res):
+            from agent_service.execution.docker_runner import outcome_text
             from agent_service.storage import patches as PS
 
             x = await PS.insert_execution(conn, str(run["id"]), "repro", res)
             failed = [t for t in ids if res.results.get(t) in ("FAILED", "ERROR")]
             fake = " [가짜 실행기]" if res.executor == "fake" else ""
-            msg = f"재현 (TZ={tz}{'' if from_log else ', 로그에 시간대 없음'}): {len(failed)}/{len(ids)} 실패 · {res.outcome}{fake}"
+            msg = f"재현 (TZ={tz}{'' if from_log else ', 로그에 시간대 없음'}): {len(failed)}/{len(ids)} 실패 · {outcome_text(res)}{fake}"
             await runs.update_run(conn, str(run["id"]), phase="execute")
             await runs.emit(conn, str(run["id"]), "experiment.completed", msg, reason_code="repro", entity_refs=[x["id"]])
             # an ERROR may only be a package this runner does not have, so it is not called a reproduction
@@ -388,7 +407,7 @@ def build_graph(deps: Deps, checkpointer=None):
         r = await _once(deps, run_id, key, "tool", p["action"], {k: p[k] for k in ("action", "target_alias", "query", "line_start", "line_end", "test_ids")},
                         compute, commit)
         if "repro" in r:
-            return {"step": step + 1, "pending": None, "stale": 0, "repro_done": list(state.get("repro_done", [])) + list(p["test_ids"]),
+            return {"step": step + 1, "pending": None, "stale": min(state.get("stale", 0), 1), "repro_done": list(state.get("repro_done", [])) + list(p["test_ids"]),
                     "reproduced": bool(state.get("reproduced") or r.get("reproduced")),
                     "notes": state["notes"] + [r["repro"]]}
         got = ", ".join(r["new"]) or ("새 근거 없음 (이미 있는 근거: " + ", ".join(r["reused"]) + ")" if r["reused"] else "결과 없음")
@@ -456,9 +475,11 @@ def build_graph(deps: Deps, checkpointer=None):
     async def recheck(state: State) -> State:
         """Before an investigation ends without a cause: does the failure reproduce here at all? The small model often
         finishes without trying. The result is a fact for a second verdict, or for the report when it does not reproduce."""
+        if state.get("repro_done"):   # already known to reproduce: only the second verdict is missing
+            return {"rechecked": True}
         run_id = state["run_id"]
         run, _, _, log = await _load(deps, run_id)
-        ids = (list(run["test_ids"]) or ctxb.failing_tests(log))[:20]
+        ids = _tests(run, log, state)[:20]
         compute, commit = _repro(run, log, ids)
         r = await _once(deps, run_id, "recheck", "tool", "run_repro", {"test_ids": ids}, compute, commit)
         return {"rechecked": True, "repro_done": ids, "reproduced": r["reproduced"], "notes": state["notes"] + [r["repro"]]}
@@ -469,16 +490,18 @@ def build_graph(deps: Deps, checkpointer=None):
     async def route_diagnosis(state: State) -> str:
         diag = state.get("diagnosis") or {}
         if (deps.executor is not None and diag.get("verdict") == "insufficient_evidence" and not state.get("rechecked")
-                and not state.get("repro_done")):
+                and (state.get("reproduced") or not state.get("repro_done"))):
             run, _, _, log = await _load(deps, state["run_id"])
-            if run["test_ids"] or ctxb.failing_tests(log):
+            if _tests(run, log, state):
                 return "recheck"
-        if deps.executor is None or diag.get("verdict") != "likely_cause" or state["model_calls"] >= max_calls:
+        # a reproduced failure with a hypothesis: an edit can be tried, and the isolated tests decide whether it was the cause
+        testable = diag.get("verdict") == "likely_cause" or (state.get("reproduced") and diag.get("primary_hypothesis"))
+        if deps.executor is None or not testable or state["model_calls"] >= max_calls:
             return "finalize"
-        run, ev, _, _ = await _load(deps, state["run_id"])
+        run, ev, _, log = await _load(deps, state["run_id"])
         from agent_service.agent.patching import editable_sources
 
-        return "propose_edit" if await editable_sources(deps, run, ev, diag) else "finalize"
+        return "propose_edit" if await editable_sources(deps, run, ev, diag, log) else "finalize"
 
     def route_edit(state: State) -> str:
         if state.get("patch_id"):
@@ -511,10 +534,13 @@ def build_graph(deps: Deps, checkpointer=None):
             patch_lines = await _patch_section(conn, run_id, state)
             refused = [f for f in state.get("patch_feedback", []) if " 거절: " in f]
             if refused:   # otherwise the report would not say why there is no (or a later) candidate
-                patch_lines += [f"제안 {len(refused)}개는 서버 검사에서 거절되어 실행하지 않음:", *(f"  - {f[:220]}" for f in refused[-3:])]
+                why = list(dict.fromkeys(f.split(" 거절: ", 1)[1] for f in refused))   # the same refusal several times is one line
+                patch_lines += [f"제안 {len(refused)}개는 서버 검사에서 거절되어 실행하지 않음:", *(f"  - {w[:220]}" for w in why[-3:])]
             if state.get("repro_done") and not patch_lines:
                 patch_lines = ["격리 재현: " + ("보고된 실패가 이 저장소에서 재현됨" if state.get("reproduced") else
                                                 "보고된 실패가 이 환경에서는 재현되지 않음 — CI의 패키지 버전·환경 변수·외부 서비스를 확인하세요")]
+            if state.get("missing_tests"):
+                patch_lines += [MISSING_TESTS.format(", ".join(state["missing_tests"])[:300])]
             report = render_report(diag, model_id=deps.model.model_id, is_fake=deps.model.is_fake,
                                    evidence={e["alias"]: f"{e['path']}:{e['start_line']}-{e['end_line']}" for e in ev},
                                    hypotheses={h["alias"]: h["label"] for h in hy}, stop_reason=stop, patch_lines=patch_lines)

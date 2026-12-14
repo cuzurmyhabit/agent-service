@@ -224,3 +224,42 @@ def test_collection_error_is_a_code_failure_not_infrastructure():
     out = "ERROR collecting tests/test_report.py\nE   NameError: name 'date' is not defined\nInterrupted: 1 error during collection\n"
     assert classify(2, False, False, out) == "failed"
     assert classify(2, False, False, "KeyboardInterrupt") == "infrastructure_error"
+
+
+def test_proposing_the_current_code_is_said_plainly():
+    """Real 8B case: a misremembered old_text and the file's own line as the "fix", three times in a row."""
+    before = 'import re\n\n\ndef slugify(t):\n    return re.sub(r"[^a-z0-9]+", "-", t).strip("-")\n'
+    with pytest.raises(AgentServiceError) as e:
+        P.apply_edits("pkg/slug.py", before, [('return re.sub(r"[^"]+", "-", t).strip("-")', 'return re.sub(r"[^a-z0-9]+", "-", t).strip("-")')])
+    assert e.value.code == "PATCH_ANCHOR_AMBIGUOUS" and "바뀌는 것이 없습니다" in e.value.message
+
+
+def test_the_edit_schema_is_free_text_or_the_real_lines():
+    listed, free = P.edit_model_schema({"S1": ["a = 1", "b = 2"], "S2": []})["anyOf"]
+    assert list(listed["properties"]) == ["source_alias", "edits", "rationale_summary"]   # reason last (measured)
+    assert listed["properties"]["edits"]["items"]["properties"]["old_text"] == {"enum": ["a = 1", "b = 2"]}
+    assert free["properties"]["edits"]["items"]["properties"]["old_text"]["type"] == "string"
+
+
+def test_unchanged_lines_of_a_proposal_that_changes_nothing():
+    same = {"edits": [{"old_text": "    return 1", "new_text": "return 1"}]}
+    block = {"edits": [{"old_text": "def f():\n    return 1", "new_text": "def f():\n    return 1"}]}
+    assert P.unchanged_lines(json.dumps(same)) == ["return 1"] and P.unchanged_lines(json.dumps(block)) == []
+    assert P.removed_lines("--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-    a = 1\n+    a = 2\n b\n") == ["a = 1"]
+    assert P.unchanged_lines('{"edits": [{"old_text": "a", "new_text": "b"}]}') == [] == P.unchanged_lines("not json")
+
+
+def test_anchors_are_unique_exact_pieces_of_the_file():
+    text = "def f(x):\n    if x:\n        return 1\n\n\ndef g(x):\n    if x:\n        return 1\n    return 10\n"
+    found = P.anchors(text)
+    assert all(text.count(a) == 1 for a in found)
+    assert "def f(x):" in found and "def f(x):\n    if x:" in found          # a repeated line comes with the lines above it
+    assert "def g(x):\n    if x:\n        return 1" in found and "    return 10" in found
+    assert P.anchors(text, shown={1, 9}) == ["def f(x):", "    return 10"]   # only what the model was shown
+    assert P.anchors(text, shown={1, 9}, exclude={"return 10"}) == ["def f(x):"]
+
+
+def test_new_text_takes_the_indentation_of_the_line_it_replaces():
+    assert P.fit_new_text("    return a", "return b") == "    return b"
+    assert P.fit_new_text("    return a", "if x:\n    return b\nreturn c\n") == "    if x:\n        return b\n    return c"
+    assert P.fit_new_text("    return a", "    return b") == "    return b" and P.fit_new_text("    x = 1", "") == ""

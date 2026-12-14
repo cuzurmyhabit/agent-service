@@ -166,6 +166,11 @@ ACTION_FIELDS: dict[str, dict[str, str]] = {
     "request_input": {"question": "text"},
 }
 
+ACTION_LABEL = {   # for people (events); the model sees the action names
+    "search_context": "검색", "read_source": "원본 조회", "read_diff": "diff 조회", "run_repro": "격리 재현", "plan_comparison": "비교 실험 계획",
+    "validate_edit": "수정 검증", "finish": "조사 마무리", "request_input": "질문",
+}
+
 ACTION_HELP = {
     "search_context": "고정 스냅샷 안에서 코드·문서 검색. query만 채운다.",
     "read_source": "등록된 source 별칭의 줄 구간(최대 80줄) 읽기. target_alias, line_start, line_end만 채운다.",

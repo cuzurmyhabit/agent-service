@@ -70,3 +70,39 @@ def test_called_symbols_from_failing_assertions():
     log = ">       assert report_date(FIXED_INSTANT).isoformat() == '2026-02-28'\nE  assert 25.0 == 2.5\n" \
           "E   +  where 25.0 = timeout_seconds(2500)\n>   assert backoff_schedule(3) == [0.5]\n"
     assert ctxb.called_symbols(log) == ["report_date", "timeout_seconds", "backoff_schedule"]
+
+
+SEVERAL = """\
+# runner env: TZ=Asia/Seoul
+____________ test_subtotal ____________
+
+    def test_subtotal():
+>       assert c.subtotal() == 1750
+E       AssertionError: assert 0 == 1750
+E        +  where 0 = subtotal()
+
+tests/test_cart.py:8: AssertionError
+____________ test_total ____________
+>       assert c.total() == 950 + 95
+E       assert 55 == 1045
+E        +  where 55 = total()
+
+tests/test_cart.py:14: AssertionError
+____________ test_percent ____________
+>       assert apply_percent(2000, 15) == 1700
+E       assert 300 == 1700
+
+tests/test_discounts.py:7: AssertionError
+=========== short test summary info ===========
+FAILED tests/test_cart.py::test_subtotal
+"""
+
+
+def test_every_failing_test_gets_its_turn():
+    """The test that calls the broken function directly is often the last one in the log."""
+    assert ctxb.called_symbols(SEVERAL) == ["subtotal", "total", "apply_percent"]
+    assert ctxb.failing_lines(SEVERAL) == [("tests/test_cart.py", 8), ("tests/test_discounts.py", 7), ("tests/test_cart.py", 14)]
+    facts = ctxb.failure_facts(SEVERAL, 6)
+    assert facts[0] == "# runner env: TZ=Asia/Seoul" and len(facts) == 7
+    assert facts[-2:] == [">       assert apply_percent(2000, 15) == 1700", "E       assert 300 == 1700"]
+    assert ctxb.failure_facts("npm ERR! code 1\nError: boom", 5) == ["Error: boom"]   # not a pytest log

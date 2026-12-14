@@ -25,6 +25,7 @@ NOT_TARGETS = {"assert", "print", "len", "str", "int", "float", "list", "dict", 
                "type", "bool", "open", "super", "min", "max", "sum", "any", "all", "round", "abs", "AssertionError"}
 PASSED_LINE = re.compile(r"^PASSED\s|\sPASSED(\s|$)")   # -rA / -v output: passing tests would use up the line budget
 MAX_LINE = 400                                           # one very long source line must not exceed the input budget
+SECTION = re.compile(r"^_{3,} .+ _{3,}$")                # pytest's header above each failing test
 PATH_LINE = re.compile(r"\b([\w./-]+\.py):(\d+)")
 
 POLICY = (
@@ -57,17 +58,43 @@ def compact_log(text: str, max_lines: int) -> tuple[list[str], int]:
     return kept, total
 
 
-def called_symbols(text: str, limit: int = 3) -> list[str]:
-    """Functions called on failing assertion lines ('>' / 'assert'), e.g. report_date, timeout_seconds."""
-    out: list[str] = []
+def _in_turn(groups: list[list]) -> list:
+    """First item of every group, then every second item, …; repeats dropped."""
+    return list(dict.fromkeys(g[i] for i in range(max(map(len, groups), default=0)) for g in groups if i < len(g)))
+
+
+def called_symbols(text: str, limit: int = 4) -> list[str]:
+    """Functions called on failing assertion lines ('>' / 'assert'), e.g. report_date, timeout_seconds.
+    Each failing test of the log gets its turn: the test that calls the broken function directly is
+    often not the first one."""
+    tests: list[list[str]] = [[]]
     for ln in ANSI.sub("", text).splitlines():
         s = ln.strip()
-        if s.startswith(">") or s.startswith("assert") or " assert " in s or " where " in s:
+        if SECTION.match(s):
+            tests.append([])
+        elif s.startswith(">") or s.startswith("assert") or " assert " in s or " where " in s:
             for m in CALL.finditer(s):
                 name = m.group(1)
-                if name not in NOT_TARGETS and not name.startswith("test_") and name not in out:
-                    out.append(name)
-    return out[:limit]
+                if name not in NOT_TARGETS and not name.startswith("test_") and name not in tests[-1]:
+                    tests[-1].append(name)
+    return _in_turn(tests)[:limit]
+
+
+def failure_facts(text: str, max_lines: int) -> list[str]:
+    """What an edit has to change: the failing assertion and its values, for every failing test in turn.
+    Falls back to the compacted log when it is not a pytest traceback."""
+    tests: list[list[str]] = []
+    for ln in ANSI.sub("", text).splitlines():
+        if SECTION.match(ln.strip()):
+            tests.append([])
+        elif tests and len(tests[-1]) < 4 and re.match(r"(>|E)\s+\S", ln):
+            tests[-1].append(ln.rstrip()[:200])
+    tests = [t for t in tests if t]
+    if not tests:
+        return compact_log(text, max_lines)[0]
+    share = max(2, max_lines // len(tests))
+    env = [ln.strip()[:200] for ln in text.splitlines() if re.search(r"\bTZ=\S", ln)][:1]   # the runner's timezone can be the cause
+    return env + [ln for t in tests for ln in t[:share]][:max_lines]
 
 
 def failing_tests(text: str) -> list[str]:
@@ -76,6 +103,14 @@ def failing_tests(text: str) -> list[str]:
 
 def mentioned_paths(text: str) -> list[tuple[str, int]]:
     return list(dict.fromkeys((m.group(1).lstrip("./"), int(m.group(2))) for m in PATH_LINE.finditer(ANSI.sub("", text))))
+
+
+def failing_lines(text: str) -> list[tuple[str, int]]:
+    """`mentioned_paths`, one line per file first: three failures in one test file must not hide the other files."""
+    files: dict[str, list[tuple[str, int]]] = {}
+    for p, line in mentioned_paths(text):
+        files.setdefault(p, []).append((p, line))
+    return _in_turn(list(files.values()))
 
 
 @dataclass

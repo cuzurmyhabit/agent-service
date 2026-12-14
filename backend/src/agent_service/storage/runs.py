@@ -166,11 +166,16 @@ def revision_out(r: dict) -> dict:
 
 # ---------- evidence & hypotheses ----------
 
+ALWAYS_SHOWN_LINES = 18   # prompt_context.LEVELS: excerpts up to this length are shown whole in an ordinary prompt
+
+
 async def insert_evidence(conn: AsyncConnection, run_id, source: dict, start: int, end: int, excerpt: str, origin: str) -> tuple[dict, bool]:
-    """Returns (evidence, created). The same source range in one run is one evidence (not duplicated)."""
+    """Returns (evidence, created). The same range in one run is one evidence. So is a part of a short one: reading it
+    again is not progress. A long excerpt may be cut in the prompt, so a part of that one stays new."""
     existing = await (await _cur(conn).execute(
-        "SELECT * FROM app.evidence WHERE run_id=%s AND source_version_id=%s AND start_line=%s AND end_line=%s",
-        (run_id, source["id"], start, end),
+        "SELECT * FROM app.evidence WHERE run_id=%s AND source_version_id=%s AND start_line<=%s AND end_line>=%s "
+        "AND (end_line - start_line < %s OR (start_line=%s AND end_line=%s)) ORDER BY end_line - start_line, length(alias), alias LIMIT 1",
+        (run_id, source["id"], start, end, ALWAYS_SHOWN_LINES, start, end),
     )).fetchone()
     if existing:
         return existing, False
