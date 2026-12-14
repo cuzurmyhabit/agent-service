@@ -27,6 +27,10 @@ export const IconSun = (p: P) => (<svg {...base(p.size)}><circle cx="8" cy="8" r
 export const IconMoon = (p: P) => (<svg {...base(p.size)}><path d="M13.2 9.8A5.6 5.6 0 0 1 6.2 2.8 5.6 5.6 0 1 0 13.2 9.8z" /></svg>);
 export const IconRefresh = (p: P) => (<svg {...base(p.size)}><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9" /><path d="M13.5 2.2v3.2h-3.2" /></svg>);
 export const IconSearch = (p: P) => (<svg {...base(p.size)}><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3.5 3.5" /></svg>);
+export const IconPlus = (p: P) => (<svg {...base(p.size)}><path d="M8 3v10M3 8h10" /></svg>);
+export const IconFolder = (p: P) => (<svg {...base(p.size)}><path d="M1.8 4.2c0-.7.5-1.2 1.2-1.2h3l1.5 1.6H13c.7 0 1.2.5 1.2 1.2v6.4c0 .7-.5 1.2-1.2 1.2H3c-.7 0-1.2-.5-1.2-1.2z" /></svg>);
+export const IconArrowUp = (p: P) => (<svg {...base(p.size)}><path d="M8 13V3M3.8 7.2 8 3l4.2 4.2" /></svg>);
+export const IconClose = (p: P) => (<svg {...base(p.size)}><path d="M4 4l8 8M12 4l-8 8" /></svg>);
 export const IconChevron = (p: P) => (<svg {...base(p.size ?? 14)}><path d="M6 3.5 10.5 8 6 12.5" /></svg>);
 
 const kindPaths: Record<NodeKind, ReactElement> = {

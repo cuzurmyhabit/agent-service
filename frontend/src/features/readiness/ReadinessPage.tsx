@@ -1,7 +1,5 @@
-import { useState } from "react";
+import { useState, type ReactElement } from "react";
 import type { Health } from "@/shared/api/types";
-import { IconChevron } from "@/shared/components/Icons";
-import { CanvasLegend } from "@/features/investigation/CanvasLegend";
 import { readinessChecks, type ReadinessCheck } from "./readiness";
 
 function CommandChip({ command }: { command: string }) {
@@ -17,7 +15,11 @@ function CommandChip({ command }: { command: string }) {
   );
 }
 
-const ICON: Record<ReadinessCheck["state"], string> = { ok: "✓", fail: "✕", wait: "…" };
+const ICON: Record<ReadinessCheck["state"], ReactElement> = {
+  ok: <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="m2.5 6.2 2.3 2.3 4.7-5" /></svg>,
+  fail: <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M3 3l6 6M9 3 3 9" /></svg>,
+  wait: <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor"><circle cx="2.5" cy="6" r="1.1" /><circle cx="6" cy="6" r="1.1" /><circle cx="9.5" cy="6" r="1.1" /></svg>,
+};
 
 function CheckRow({ c, open }: { c: ReadinessCheck; open: boolean }) {
   return (
@@ -37,12 +39,10 @@ function CheckRow({ c, open }: { c: ReadinessCheck; open: boolean }) {
 }
 
 export function ReadinessPage({ health, error }: { health: Health | null; error: string | null }) {
-  const [showOk, setShowOk] = useState(false);
   if (error) {
     return (
-      <div className="page">
-        <p className="eyebrow">준비 상태</p>
-        <h1>API 서버에 연결할 수 없어요</h1>
+      <div className="page narrow">
+        <h1 className="title">서버에 연결할 수 없어요</h1>
         <p className="lede">브라우저는 127.0.0.1:8765의 Agent Service API와만 통신합니다. 터미널에서 서버를 켜고 다시 확인해 주세요.</p>
         <div style={{ marginTop: 16 }}><CommandChip command="make start" /></div>
         <p className="note" style={{ marginTop: 12 }}>{error}</p>
@@ -55,45 +55,19 @@ export function ReadinessPage({ health, error }: { health: Health | null; error:
   const ready = health?.status === "ready";
 
   return (
-    <div className="page">
-      <div className="pagehead">
-        <div>
-          <p className="eyebrow">환경과 모델 계약</p>
-          <h1>{!health ? "준비 상태를 확인하는 중" : ready ? "이 Mac에서 조사를 시작할 수 있어요" : "조사를 시작하기 전에 준비할 것이 있어요"}</h1>
-          <p className="lede">
-            Agent Service는 이 Mac 안에서만 동작합니다. 모델·DB·테스트 컨테이너가 모두 준비되어야 조사를 받습니다.
-            준비 상태는 실제로 확인한 값만 보여 줍니다.
-          </p>
-        </div>
-      </div>
+    <div className="page narrow">
+      <h1 className="title">{!health ? "상태를 확인하는 중" : ready ? "조사를 시작할 수 있어요" : "준비할 것이 있어요"}</h1>
+      <p className="lede">모델·DB·테스트 컨테이너·워커가 모두 이 Mac 안에서 돌아요. 실제로 확인한 값만 보여 줘요.</p>
 
-      <div className="cols">
-        <section className="panel" aria-labelledby="ready-h">
+      <section className="panel" aria-labelledby="ready-h">
           <div className="panelhead">
             <h2 id="ready-h">준비 조건</h2>
             <span className="meta">{health ? `${checks.length}개 중 ${ok.length}개 준비됨` : "확인 중"}</span>
           </div>
-          {health && (
-            <div style={{ padding: "0 16px 12px" }}>
-              <div className="meter" aria-hidden>{checks.map((c) => <span key={c.id} className={c.state === "ok" ? "ok" : c.state === "fail" ? "fail" : ""} />)}</div>
-            </div>
-          )}
           <ul className="checklist">
-            {attention.map((c) => <CheckRow key={c.id} c={c} open />)}
+            {[...attention, ...ok].map((c) => <CheckRow key={c.id} c={c} open={c.state !== "ok"} />)}
           </ul>
-          {ok.length > 0 && (
-            <>
-              <button className="collapsed" aria-expanded={showOk} onClick={() => setShowOk((v) => !v)}>
-                <span className="checkicon ok" aria-hidden>✓</span> 준비된 항목 {ok.length}개
-                <span className="chev"><IconChevron /></span>
-              </button>
-              {showOk && <ul className="checklist">{ok.map((c) => <CheckRow key={c.id} c={c} open={false} />)}</ul>}
-            </>
-          )}
-        </section>
-
-        <CanvasLegend />
-      </div>
+      </section>
     </div>
   );
 }

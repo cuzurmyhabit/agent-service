@@ -41,8 +41,6 @@ function EdgeSwatch({ kind }: { kind: EdgeKind }) {
 export function CanvasLegend() {
   const kinds = Object.keys(KIND_LABEL) as NodeKind[];
   return (
-    <section className="panel" aria-labelledby="legend-h">
-      <div className="panelhead"><h2 id="legend-h">캔버스 읽는 법</h2><span className="meta">범례 · 예시 문구</span></div>
       <div className="legend">
         <div>
           <h3>노드 6종 · 왼쪽 띠 색과 아이콘으로 구분</h3>
@@ -87,6 +85,5 @@ export function CanvasLegend() {
         </div>
         <p className="note">여러 역할 배지가 보여도 모델은 로컬 8B 하나가 순서대로 처리합니다.</p>
       </div>
-    </section>
   );
 }

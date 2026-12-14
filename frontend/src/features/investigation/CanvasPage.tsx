@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api, errorText, newKey } from "@/shared/api/client";
 import type { GraphNode, GraphSnapshot, RunDetail } from "@/shared/api/types";
 import { KindIcon } from "@/shared/components/Icons";
-import { EDGE_STYLE, KIND_LABEL } from "./CanvasLegend";
+import { CanvasLegend, EDGE_STYLE, KIND_LABEL } from "./CanvasLegend";
 import { VALIDITY_LABEL, edgeEmphasis, placeNodes, validityCounts, visibleEdges } from "./canvas";
 import { short, HSTATUS, OUTCOME, useRunEvents, RunPicker, useBase } from "./useInvestigation";
 
@@ -157,17 +157,17 @@ function CanvasView({ runId, detail, target }: { runId: string; detail: RunDetai
   );
 }
 
-export function CanvasPage() {
+export function CanvasPage({ embedded = false }: { embedded?: boolean } = {}) {
   const b = useBase();
   const [target, setTarget] = useState<string>("");
   useRunEvents(b.runId, b.reload, b.detail?.run.state_revision);
   const snaps = b.repo?.snapshots ?? [];
   return (
-    <div className="page wide">
-      <div className="pagehead">
-        <div><h1>조사 캔버스</h1><p className="lede">근거·가설·실험·관찰·수정·승인과 그 관계. 선은 서버가 기록한 관계만 그리며, 끌어서 옮긴 위치만 저장합니다.</p></div>
+    <div className={embedded ? "tabpane" : "page wide"}>
+      <div className={embedded ? "tabtools" : "pagehead"}>
+        {embedded ? <p className="hint tabnote">근거·가설·실험·관찰·수정·승인과 그 관계. 선은 서버가 기록한 관계만 그리며, 끌어서 옮긴 위치만 저장합니다.</p> : <div><h1>조사 캔버스</h1><p className="lede">근거·가설·실험·관찰·수정·승인과 그 관계. 선은 서버가 기록한 관계만 그리며, 끌어서 옮긴 위치만 저장합니다.</p></div>}
         <div className="toolbar">
-          <RunPicker runs={b.runs} repos={b.repos} value={b.runId} onChange={b.setRunId} />
+          {!embedded && <RunPicker runs={b.runs} repos={b.repos} value={b.runId} onChange={b.setRunId} />}
           <label className="inline">유효성 기준
             <select value={target} onChange={(e) => setTarget(e.target.value)}>
               <option value="">조사 기준 (표시 안 함)</option>
@@ -178,6 +178,7 @@ export function CanvasPage() {
       </div>
       {b.err && <p className="formerr" role="alert">{b.err}</p>}
       {b.detail && b.runId ? <CanvasView runId={b.runId} detail={b.detail} target={target || null} /> : <p className="note">조사를 먼저 실행하세요.</p>}
+      {embedded && <details className="fold legendfold"><summary><span>캔버스 읽는 법</span></summary><div className="fold-body"><CanvasLegend /></div></details>}
     </div>
   );
 }

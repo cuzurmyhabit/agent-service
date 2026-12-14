@@ -8,7 +8,7 @@
   --lh: 1.5;
   --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 20px; --sp-6: 24px; --sp-8: 32px; --sp-10: 40px;
   --r-sm: 6px; --r-md: 10px; --r-lg: 14px; --r-pill: 999px;
-  --topbar-h: 52px; --nav-w: 232px; --inspector-w: 380px;
+  --topbar-h: 0px; --side-w: 268px; --inspector-w: 380px;
   --ease: cubic-bezier(.2, .7, .2, 1);
   --dur: 160ms;
 }
@@ -42,37 +42,45 @@
   --k-patch: #ea8a6b;
   --k-approval: #d5d9de;
 
+  --accent: #6f9bff;
+  --accent-hover: #8daeff;
+  --accent-ink: #0b0c0e;
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, .3);
   --shadow-pop: 0 12px 32px rgba(0, 0, 0, .45), 0 0 0 1px var(--border);
 }
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --bg: #f5f6f7;
-  --bg-dots: #e2e5e9;
+  --bg: #f6f6f3;
+  --bg-dots: #e2e1dc;
   --surface-1: #ffffff;
-  --surface-2: #fbfbfc;
-  --surface-3: #f1f3f5;
-  --border: #e2e5e9;
-  --border-strong: #cdd2d8;
-  --text: #111418;
-  --text-2: #4d5560;
-  --text-3: #808893;
-  --focus: #1f6feb;
-  --select: #1f6feb;
-  --select-soft: rgba(31, 111, 235, .10);
+  --surface-2: #fafaf8;
+  --surface-3: #f0efeb;
+  --border: #e5e4df;
+  --border-strong: #d2d1ca;
+  --text: #1b1c1e;
+  --text-2: #4c4f55;
+  --text-3: #6b6e75;
+  --focus: #2d58cc;
+  --select: #2d58cc;
+  --select-soft: rgba(45, 88, 204, .08);
+  --accent: #2d58cc;
+  --accent-hover: #2449ad;
+  --accent-ink: #ffffff;
 
-  --ok: #1d8a57;   --ok-soft: rgba(29, 138, 87, .10);
-  --fail: #cf3b32; --fail-soft: rgba(207, 59, 50, .09);
-  --wait: #b86e00; --wait-soft: rgba(184, 110, 0, .10);
-  --idle: #6b737d; --idle-soft: rgba(107, 115, 125, .10);
+  --ok: #17784b;   --ok-soft: rgba(23, 120, 75, .09);
+  --fail: #c0362d; --fail-soft: rgba(192, 54, 45, .08);
+  --wait: #9a5b00; --wait-soft: rgba(184, 110, 0, .10);
+  --idle: #6b6e75; --idle-soft: rgba(107, 110, 117, .10);
   --fake: #8b3fc4; --fake-soft: rgba(139, 63, 196, .09);
 
-  --k-evidence: #1f84b3;
-  --k-hypothesis: #a87410;
+  --k-evidence: #1f7aa8;
+  --k-hypothesis: #94660a;
   --k-experiment: #4a5fd6;
   --k-observation: #23864f;
-  --k-patch: #c4542f;
-  --k-approval: #4d5560;
+  --k-patch: #b8502c;
+  --k-approval: #4c4f55;
 
+  --shadow-1: 0 1px 2px rgba(27, 28, 30, .05), 0 2px 8px rgba(27, 28, 30, .04);
   --shadow-pop: 0 12px 32px rgba(17, 20, 24, .12), 0 0 0 1px var(--border);
 }

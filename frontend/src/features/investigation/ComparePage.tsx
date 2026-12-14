@@ -71,7 +71,7 @@ function ExperimentCard({ id, detail }: { id: string; detail: RunDetail }) {
   );
 }
 
-export function ComparePage() {
+export function ComparePage({ embedded = false }: { embedded?: boolean } = {}) {
   const b = useBase();
   const [pick, setPick] = useState<string[]>([]);
   const [preview, setPreview] = useState<ExperimentPreview | null>(null);
@@ -97,10 +97,10 @@ export function ComparePage() {
     catch (e) { setMsg(errorText(e)); } finally { setBusy(false); }
   };
   return (
-    <div className="page wide">
-      <div className="pagehead">
-        <div><h1>비교 실험</h1><p className="lede">가설 두 개를 고르면 같은 스냅샷·이미지·명령·고정 시각에서 TZ만 바꿔 각각 3번 새로 실행합니다.</p></div>
-        <div className="toolbar"><RunPicker runs={b.runs} repos={b.repos} value={b.runId} onChange={b.setRunId} /></div>
+    <div className={embedded ? "tabpane" : "page wide"}>
+      <div className={embedded ? "tabtools" : "pagehead"}>
+        {embedded ? <p className="hint tabnote">가설 두 개를 고르면 같은 스냅샷·이미지·명령·고정 시각에서 TZ만 바꿔 각각 3번 새로 실행합니다.</p> : <div><h1>비교 실험</h1><p className="lede">가설 두 개를 고르면 같은 스냅샷·이미지·명령·고정 시각에서 TZ만 바꿔 각각 3번 새로 실행합니다.</p></div>}
+        <div className="toolbar">{!embedded && <RunPicker runs={b.runs} repos={b.repos} value={b.runId} onChange={b.setRunId} />}</div>
       </div>
       {b.err && <p className="formerr" role="alert">{b.err}</p>}
       {d && (

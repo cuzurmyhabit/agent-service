@@ -23,7 +23,7 @@ function Usage({ runId, rev }: { runId: string; rev: number }) {
   );
 }
 
-export function ImpactPage() {
+export function ImpactPage({ embedded = false }: { embedded?: boolean } = {}) {
   const b = useBase();
   const [target, setTarget] = useState("");
   const [imp, setImp] = useState<Impact | null>(null);
@@ -80,11 +80,11 @@ export function ImpactPage() {
   }, [d]);
   const groups = imp ? (["needs_review", "unknown", "reusable"] as const).map((v) => [v, Object.entries(imp.nodes).filter(([, n]) => n.validity === v && n.kind !== "observation")] as const) : [];
   return (
-    <div className="page wide">
-      <div className="pagehead">
-        <div><h1>변경 영향</h1><p className="lede">새 기준 스냅샷에서 바뀐 원본과, 기록된 의존 관계를 따라 영향을 받는 결과를 봅니다. 과거 결과는 그대로 남습니다.</p></div>
+    <div className={embedded ? "tabpane" : "page wide"}>
+      <div className={embedded ? "tabtools" : "pagehead"}>
+        {embedded ? <p className="hint tabnote">새 기준 스냅샷에서 바뀐 원본과, 기록된 의존 관계를 따라 영향을 받는 결과를 봅니다. 과거 결과는 그대로 남습니다.</p> : <div><h1>변경 영향</h1><p className="lede">새 기준 스냅샷에서 바뀐 원본과, 기록된 의존 관계를 따라 영향을 받는 결과를 봅니다. 과거 결과는 그대로 남습니다.</p></div>}
         <div className="toolbar">
-          <RunPicker runs={b.runs} repos={b.repos} value={b.runId} onChange={b.setRunId} />
+          {!embedded && <RunPicker runs={b.runs} repos={b.repos} value={b.runId} onChange={b.setRunId} />}
           <label className="inline">새 기준
             <select value={target} onChange={(e) => setTarget(e.target.value)}>
               {snaps.length === 0 && <option value="">다른 스냅샷 없음</option>}

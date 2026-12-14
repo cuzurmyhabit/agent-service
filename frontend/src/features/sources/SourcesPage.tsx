@@ -75,7 +75,7 @@ function HitRow({ h, rank, active, onOpen }: { h: SearchHit; rank: number; activ
   );
 }
 
-export function SourcesPage() {
+export function SourcesPage({ onChanged }: { onChanged?: () => void } = {}) {
   const [repos, setRepos] = useState<Repository[]>([]);
   const [repoId, setRepoId] = useState<string | null>(null);
   const [snapId, setSnapId] = useState<string | null>(null);
@@ -84,7 +84,6 @@ export function SourcesPage() {
   const indexJob = useRef<{ snap: string; job: string } | null>(null);
   const [detail, setDetail] = useState<SnapshotDetail | null>(null);
   const [path, setPath] = useState("");
-  const [name, setName] = useState("");
   const [revision, setRevision] = useState("HEAD");
   const [q, setQ] = useState("");
   const [result, setResult] = useState<SearchResult | null>(null);
@@ -122,7 +121,7 @@ export function SourcesPage() {
     if (!snapId || !indexing) return;
     const t = window.setInterval(() => void refresh(snapId).then(async (d) => {
       if (!d || d.index_status === "queued" || d.index_status === "indexing") return;
-      void load();
+      void load(); onChanged?.();
       const j = indexJob.current;
       if (d.index_status === "failed" && j?.snap === snapId) {
         const job = await api.job(j.job).catch(() => null);
@@ -139,22 +138,27 @@ export function SourcesPage() {
     try { return await f(); } catch (e) { setErr(errorText(e)); return undefined; } finally { setBusy(null); }
   }
 
+  // Adding a repository also pins its HEAD and starts indexing: one step for the person, three commands for the server.
   const register = () => run("register", async () => {
-    const r = await api.createRepository(path.trim(), name.trim() || path.trim().split("/").filter(Boolean).at(-1) || "repo", regKey.key());
-    regKey.rotate(); setPath(""); setName(""); await load();
-    pickRepo(r);   // the next step, making a snapshot, must be for the repository just added
+    const r = await api.createRepository(path.trim(), path.trim().split("/").filter(Boolean).at(-1) || "repo", regKey.key());
+    regKey.rotate(); setPath(""); await load(); pickRepo(r);
+    const s = await api.createSnapshot(r.id, "HEAD", snapKey.key());
+    snapKey.rotate(); pickSnap(s.id);
+    const job = await api.indexSnapshot(s.id, idxKey.key());
+    idxKey.rotate(); indexJob.current = { snap: s.id, job: job.id };
+    await refresh(s.id); await load(); onChanged?.();
   });
 
   const snapshot = () => repoOf && run("snapshot", async () => {
     const s = await api.createSnapshot(repoOf.id, revision.trim(), snapKey.key());
-    snapKey.rotate(); pickSnap(s.id); await load();
+    snapKey.rotate(); pickSnap(s.id); await load(); onChanged?.();
   });
 
   const index = () => snapId && run("index", async () => {
     const job = await api.indexSnapshot(snapId, idxKey.key());
     idxKey.rotate();
     indexJob.current = { snap: snapId, job: job.id };
-    await refresh(snapId); await load();
+    await refresh(snapId); await load(); onChanged?.();
   });
 
   const [slow, setSlow] = useState(false);
@@ -183,20 +187,23 @@ export function SourcesPage() {
 
   return (
     <div className="page wide">
-      <div className="pagehead">
-        <div>
-          <p className="eyebrow">샘플·스냅샷·로컬 검색</p>
-          <h1>고정한 커밋 안에서 근거를 찾아요</h1>
-          <p className="lede">작업 트리가 아니라 Git 커밋의 객체에서 읽은 불변 스냅샷만 검색합니다. 임베딩은 이 Mac의 CPU에서 E5-small로 만들고, 밖으로 보내지 않아요.</p>
-        </div>
-      </div>
+      <h1 className="title">저장소</h1>
+      <p className="lede">조사할 Git 저장소 폴더를 추가하세요. 커밋 하나를 고정해서 읽기 때문에, 조사하는 동안 파일을 고쳐도 결과가 섞이지 않아요. 코드는 이 Mac 밖으로 나가지 않아요.</p>
 
       {err && <div className="alert" role="alert"><span className="dot fail" aria-hidden /> {err}<button className="iconbtn" onClick={() => setErr(null)} aria-label="닫기">✕</button></div>}
 
       <div className="srcgrid">
         <aside className="stack">
+          <form className="addrepo" onSubmit={(e) => { e.preventDefault(); void register(); }}>
+            <label htmlFor="repo-path">저장소 추가</label>
+            <div className="row">
+              <input id="repo-path" className="mono" value={path} onChange={(e) => setPath(e.target.value)} placeholder="/Users/me/projects/my-app" spellCheck={false} required />
+              <button className="btn primary" disabled={busy !== null || !path.trim()}>{busy === "register" ? "추가하는 중…" : "추가"}</button>
+            </div>
+            <p className="hint">Git 저장소의 최상위 폴더 절대 경로. 추가하면 지금 HEAD를 고정하고 검색 준비(색인)까지 해요.</p>
+          </form>
           <section className="panel">
-            <div className="panelhead"><h2>저장소</h2><span className="meta">{repos.length}개</span></div>
+            <div className="panelhead"><h2>추가한 저장소</h2><span className="meta">{repos.length}개</span></div>
             <ul className="repolist">
               {repos.map((r) => (
                 <li key={r.id}>
@@ -214,33 +221,19 @@ export function SourcesPage() {
                   </div>
                 </li>
               ))}
-              {repos.length === 0 && <li className="note">아직 등록한 저장소가 없어요. 아래에서 샘플 저장소 경로를 넣어 보세요.</li>}
+              {repos.length === 0 && <li className="hint">아직 없어요. 위에 폴더 경로를 넣어 보세요.</li>}
             </ul>
-            <form className="form" onSubmit={(e) => { e.preventDefault(); void register(); }}>
-              <label>저장소 경로 (Git 최상위 폴더, 절대 경로)
-                <input value={path} onChange={(e) => setPath(e.target.value)} placeholder="/path/to/agent-service/samples/tz_cutoff" spellCheck={false} required />
-              </label>
-              <label>표시 이름
-                <input value={name} onChange={(e) => setName(e.target.value)} placeholder="비우면 폴더 이름" maxLength={100} />
-              </label>
-              <button className="btn" disabled={busy !== null || !path.trim()}>{busy === "register" ? "등록 중…" : "등록"}</button>
-            </form>
           </section>
 
-          {repoOf && (
-            <section className="panel">
-              <div className="panelhead"><h2>스냅샷 만들기</h2><span className="meta">{repoOf.display_name}</span></div>
-              <form className="form row" onSubmit={(e) => { e.preventDefault(); void snapshot(); }}>
-                <label>커밋·브랜치·태그<input className="mono" value={revision} onChange={(e) => setRevision(e.target.value)} spellCheck={false} maxLength={100} required /></label>
-                <button className="btn" disabled={busy !== null || !revision.trim()}>{busy === "snapshot" ? "고정 중…" : "고정"}</button>
-              </form>
-            </section>
-          )}
         </aside>
 
         <div className="stack">
           {repoOf && !snapId && (
-            <section className="panel"><p className="pad note">{repoOf.display_name}에는 아직 스냅샷이 없어요. 왼쪽 “스냅샷 만들기”에서 커밋을 고정한 뒤 색인하면 검색하고 조사할 수 있어요.</p></section>
+            <section className="panel"><p className="pad note">{repoOf.display_name}에는 아직 고정한 커밋이 없어요.</p>
+              <form className="form row" onSubmit={(e) => { e.preventDefault(); void snapshot(); }}>
+                <label>커밋·브랜치·태그<input className="mono" value={revision} onChange={(e) => setRevision(e.target.value)} spellCheck={false} maxLength={100} required /></label>
+                <button className="btn primary" disabled={busy !== null || !revision.trim()}>{busy === "snapshot" ? "고정 중…" : "고정"}</button>
+              </form></section>
           )}
           {detail && status && (
             <section className="panel">
@@ -258,6 +251,15 @@ export function SourcesPage() {
                   </button>
                 </div>
               </div>
+              {repoOf && (
+                <details className="fold inpanel">
+                  <summary><span>다른 커밋으로 고정</span></summary>
+                  <form className="form row" onSubmit={(e) => { e.preventDefault(); void snapshot(); }}>
+                    <label>커밋·브랜치·태그<input className="mono" value={revision} onChange={(e) => setRevision(e.target.value)} spellCheck={false} maxLength={100} required /></label>
+                    <button className="btn" disabled={busy !== null || !revision.trim()}>{busy === "snapshot" ? "고정 중…" : "고정"}</button>
+                  </form>
+                </details>
+              )}
               {detail.excluded.length > 0 && (
                 <>
                   <button className="collapsed" aria-expanded={showExcluded} onClick={() => setShowExcluded((v) => !v)}>
@@ -272,6 +274,7 @@ export function SourcesPage() {
           )}
 
           <section className="panel">
+            <div className="panelhead"><h2>코드에서 찾기</h2><span className="meta">조사 때 모델이 쓰는 것과 같은 검색</span></div>
             <form className="searchbar" onSubmit={(e) => { e.preventDefault(); void search(); }}>
               <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={ready ? "한국어·영어로 질문하거나 함수 이름을 넣어 보세요" : indexing ? "색인이 끝나면 검색할 수 있어요" : "먼저 스냅샷을 색인하세요"}
                 disabled={!ready} maxLength={300} aria-label="검색어" />
@@ -285,7 +288,7 @@ export function SourcesPage() {
               <>
                 <div className="resulthead">
                   <span>“{result.query}” · {result.hits.length}건</span>
-                  <span className="meta">키워드(simple) + 의미(E5, 코사인) + 이름 일치 → RRF · 임베딩 지문 <span className="mono">{short(result.embedding_fingerprint, 10)}</span></span>
+                  <span className="meta" title={`키워드 + 의미(E5) + 이름 일치 · 임베딩 지문 ${short(result.embedding_fingerprint, 10)}`}>키워드·의미 검색</span>
                 </div>
                 <ol className="hits">
                   {result.hits.map((h, i) => <HitRow key={h.chunk_id} h={h} rank={i + 1} active={open?.hit.chunk_id === h.chunk_id} onOpen={() => void openHit(h)} />)}

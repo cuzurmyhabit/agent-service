@@ -1,81 +1,96 @@
 import { useCallback, useEffect, useState } from "react";
-import { ApiError, WROTE, api } from "@/shared/api/client";
-import type { Health } from "@/shared/api/types";
-import { CanvasPage } from "@/features/investigation/CanvasPage";
-import { ComparePage } from "@/features/investigation/ComparePage";
-import { ImpactPage } from "@/features/investigation/ImpactPage";
+import { ApiError, WROTE, api, errorText } from "@/shared/api/client";
+import type { Health, Repository, RunListItem } from "@/shared/api/types";
 import { ReadinessPage } from "@/features/readiness/ReadinessPage";
-import { RunsPage } from "@/features/runs/RunsPage";
+import { NewRunPage } from "@/features/runs/NewRunPage";
+import { RunView, type RunTab } from "@/features/runs/RunsPage";
 import { SourcesPage } from "@/features/sources/SourcesPage";
-import { SideNav, type Screen } from "./SideNav";
-import { TopBar } from "./TopBar";
+import { Sidebar } from "./Sidebar";
 
-const SCREENS: Screen[] = ["readiness", "sources", "runs", "canvas", "compare", "impact"];
-const TITLES: Record<Screen, string> = { readiness: "준비 상태", sources: "근거 검색", runs: "실행 접수", canvas: "조사 캔버스", compare: "비교 실험", impact: "변경 영향" };
+/** Screens: a new investigation, one investigation (with its tabs), repositories, system status.
+ * The old hashes (#runs, #sources, #readiness) still open the matching screen. */
+export type View = "new" | RunTab | "repos" | "status";
+const TABS: RunTab[] = ["run", "canvas", "compare", "impact"];
+const ALIAS: Record<string, View> = { runs: "run", sources: "repos", readiness: "status" };
+
+const readRun = () => new URLSearchParams(location.search).get("run");
+function readView(run: string | null): View {
+  const h = location.hash.slice(1);
+  const v = (ALIAS[h] ?? h) as View;
+  if (TABS.includes(v as RunTab)) return run ? v : "new";
+  if (v === "new" || v === "repos" || v === "status") return v;
+  return run ? "run" : "new";
+}
 
 type Theme = "dark" | "light";
-const initialTheme = (): Theme => (localStorage.getItem("agent-service.theme") as Theme | null) ?? "dark";
+const initialTheme = (): Theme => (localStorage.getItem("agent-service.theme.v2") as Theme | null) ?? "light";
 
 export function App() {
   const [theme, setTheme] = useState<Theme>(initialTheme);
-  const [screen, setScreen] = useState<Screen>(() => (SCREENS.find((s) => `#${s}` === location.hash) ?? "readiness"));
-  useEffect(() => { history.replaceState(null, "", `${location.search}${screen === "readiness" ? "#" : `#${screen}`}`); }, [screen]);
-  useEffect(() => {
-    const on = () => setScreen(SCREENS.find((s) => `#${s}` === location.hash) ?? "readiness");
-    window.addEventListener("hashchange", on);
-    return () => window.removeEventListener("hashchange", on);
-  }, []);
+  const [runId, setRunIdState] = useState<string | null>(readRun);
+  const [view, setView] = useState<View>(() => readView(readRun()));
   const [health, setHealth] = useState<Health | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [checking, setChecking] = useState(false);
-  const [checkedAt, setCheckedAt] = useState<Date | null>(null);
+  const [healthErr, setHealthErr] = useState<string | null>(null);
+  const [runs, setRuns] = useState<RunListItem[]>([]);
+  const [repos, setRepos] = useState<Repository[]>([]);
+  const [listErr, setListErr] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);   // until the first answer, "nothing yet" would be a guess
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
-    localStorage.setItem("agent-service.theme", theme);
+    localStorage.setItem("agent-service.theme.v2", theme);
   }, [theme]);
 
-  const refresh = useCallback(async () => {
-    setChecking(true);
-    try {
-      setHealth(await api.health());
-      setError(null);
-    } catch (e) {
-      setError(e instanceof ApiError ? `${e.envelope?.code ?? e.status}: ${e.message}` : "연결 실패");
-      setHealth(null);
-    } finally {
-      setChecking(false);
-      setCheckedAt(new Date());
-    }
+  // URL: ?run=<id>#<view>, so a reload or a copied link opens the same place
+  const go = useCallback((v: View, id: string | null = runId) => {
+    const q = new URLSearchParams(location.search);
+    if (id) q.set("run", id); else q.delete("run");
+    const search = q.toString();
+    history.pushState(null, "", `${search ? `?${search}` : location.pathname}#${v}`);
+    setRunIdState(id); setView(v);
+  }, [runId]);
+  useEffect(() => {
+    const on = () => { const r = readRun(); setRunIdState(r); setView(readView(r)); };
+    window.addEventListener("popstate", on); window.addEventListener("hashchange", on);
+    return () => { window.removeEventListener("popstate", on); window.removeEventListener("hashchange", on); };
+  }, []);
+
+  const refreshHealth = useCallback(async () => {
+    try { setHealth(await api.health()); setHealthErr(null); }
+    catch (e) { setHealth(null); setHealthErr(e instanceof ApiError ? `${e.envelope?.code ?? e.status}: ${e.message}` : "연결 실패"); }
+  }, []);
+  const loadLists = useCallback(async () => {
+    try { const [r, p] = await Promise.all([api.runs(), api.repositories()]); setRuns(r); setRepos(p); setListErr(null); setLoaded(true); }
+    catch (e) { setListErr(errorText(e)); }
   }, []);
 
   useEffect(() => {
-    void refresh();
-    // a command was accepted: show the job as soon as the worker has picked it up
+    void refreshHealth(); void loadLists();
+    // a command was accepted: show its effect as soon as the worker has picked it up
     let soon: number | undefined;
-    const on = () => { window.clearTimeout(soon); soon = window.setTimeout(() => void refresh(), 1500); };
+    const on = () => { window.clearTimeout(soon); soon = window.setTimeout(() => { void refreshHealth(); void loadLists(); }, 1200); };
     window.addEventListener(WROTE, on);
     return () => { window.clearTimeout(soon); window.removeEventListener(WROTE, on); };
-  }, [refresh]);
-  const working = !!health?.active_job_id;
+  }, [refreshHealth, loadLists]);
+  const busy = !!health?.active_job_id || runs.some((r) => ["queued", "running", "cancelling"].includes(r.status));
   useEffect(() => {
-    const t = setInterval(() => void refresh(), working ? 5000 : 15000);
-    return () => clearInterval(t);
-  }, [refresh, working]);
+    const t = window.setInterval(() => { void refreshHealth(); void loadLists(); }, busy ? 4000 : 15000);
+    return () => window.clearInterval(t);
+  }, [refreshHealth, loadLists, busy]);
+
+  const current = runs.find((r) => r.id === runId);
+  const main = view === "repos" ? <SourcesPage onChanged={loadLists} />
+    : view === "status" ? <ReadinessPage health={health} error={healthErr} />
+    : view === "new" || !runId ? <NewRunPage loaded={loaded} repos={repos} health={health} healthErr={healthErr} onCreated={(id) => { void loadLists(); go("run", id); }} onGo={go} />
+    : <RunView key={runId} id={runId} tab={view} listItem={current} repos={repos} onTab={(t) => go(t)} onChanged={loadLists} />;
 
   return (
     <div className="shell">
-      <TopBar title={TITLES[screen]} health={health} error={error} checking={checking} theme={theme} onRefresh={refresh}
+      <Sidebar loaded={loaded} runs={runs} repos={repos} selected={view === "new" || view === "repos" || view === "status" ? null : runId} view={view}
+        health={health} healthErr={healthErr} listErr={listErr} theme={theme}
+        onNew={() => go("new", null)} onOpen={(id) => go("run", id)} onGo={(v) => go(v, null)}
         onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))} />
-      <SideNav screen={screen} onSelect={setScreen} />
-      <main className="main" id="main">{screen === "sources" ? <SourcesPage /> : screen === "runs" ? <RunsPage /> : screen === "canvas" ? <CanvasPage />
-        : screen === "compare" ? <ComparePage /> : screen === "impact" ? <ImpactPage /> : <ReadinessPage health={health} error={error} />}</main>
-      <footer className="footbar">
-        <span>Agent Service {health?.version ?? ""}</span>
-        <span>127.0.0.1 전용 · 외부 전송 없음</span>
-        <span className="spacer" />
-        <span>{checkedAt ? `마지막 확인 ${checkedAt.toLocaleTimeString("ko-KR")}` : "확인 전"}</span>
-      </footer>
+      <main className="main" id="main">{main}</main>
     </div>
   );
 }

@@ -87,9 +87,9 @@ function PatchCard({ p, run, onChanged }: { p: PatchProposal; run: RunSummary; o
 
   return (
     <li className="pcard">
-      <div className="hrow">
-        <span className="alias k-patch">P{view?.extra.candidate ?? "?"}</span>
+      <div className="phead">
         <b className="mono">{view?.extra.path ?? "…"}</b>
+        <span className="count">수정안 {view?.extra.candidate ?? "?"}</span>
         <span className={`chip ${cls}`}><span className={`dot ${cls}`} aria-hidden />{label}</span>
       </div>
       {view?.extra.rationale && <p className="meta">모델이 적은 이유: {view.extra.rationale}</p>}
@@ -98,30 +98,34 @@ function PatchCard({ p, run, onChanged }: { p: PatchProposal; run: RunSummary; o
       {cap && (
         <div className="vgrid">
           <div className="vhead">
-            <b>격리 검증</b>
+            <b>테스트 결과</b>
             <span className="meta">TZ={cap.timezone}{cap.timezone_from_log ? " (실패 로그의 러너 값)" : " (로그에 없어 기본값)"}</span>
             {cap.executions.some((x) => x.executor === "fake")
               ? <span className="tag fake" title="저장소 코드를 실행하지 않은 개발·테스트용 결과">가짜 실행기</span>
               : <span className="tag" title="network none · 읽기 전용 · 비특권 · 자원 제한">Docker 격리</span>}
           </div>
-          <table className="vtable">
-            <thead><tr><th>실행</th><th>결과</th><th>테스트</th></tr></thead>
-            <tbody>
-              {cap.executions.map((x) => {
-                const [ol, oc] = OUTCOME[x.outcome] ?? [x.outcome, "idle"];
-                return (
-                  <tr key={x.purpose}>
-                    <td>{PURPOSE[x.purpose] ?? x.purpose}</td>
-                    <td><span className={`chip ${oc}`}><span className={`dot ${oc}`} aria-hidden />{ol}</span></td>
-                    <td className="mono small">
-                      {Object.entries(x.results).map(([t, v]) => <div key={t}>{v} {t.split("::").slice(1).join("::") || t}</div>)}
-                      {(x.error_lines ?? []).map((l, i) => <div key={i} className="errline">{l}</div>)}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+          <ul className="vrows">
+            {cap.executions.map((x) => {
+              const [ol, oc] = OUTCOME[x.outcome] ?? [x.outcome, "idle"];
+              const all = Object.entries(x.results);
+              const bad = all.filter(([, v]) => v !== "PASSED");
+              return (
+                <li key={x.purpose}>
+                  <div className="vrow">
+                    <span className="vname">{PURPOSE[x.purpose] ?? x.purpose}</span>
+                    <span className={`chip ${oc}`}><span className={`dot ${oc}`} aria-hidden />{ol}</span>
+                    <span className="count">{all.length ? `${all.length - bad.length}개 통과${bad.length ? ` · ${bad.length}개 실패` : ""}` : ""}</span>
+                  </div>
+                  {(bad.length > 0 || (x.error_lines ?? []).length > 0) && (
+                    <div className="vfail mono">
+                      {bad.map(([name, v]) => <div key={name}>{v} {name.split("::").slice(1).join("::") || name}</div>)}
+                      {(x.error_lines ?? []).slice(0, 4).map((l, i) => <div key={i} className="errline">{l}</div>)}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
           <p className={cap.passed ? "okline" : "formerr"}>
             {cap.passed ? "원래 실패를 재현했고, 수정 후 해당 테스트가 통과했으며, 전에 통과하던 테스트가 깨지지 않았어요."
               : "검증 실패: " + cap.reasons.join(" · ")}
@@ -129,46 +133,52 @@ function PatchCard({ p, run, onChanged }: { p: PatchProposal; run: RunSummary; o
         </div>
       )}
 
-      <dl className="hashes">
-        <dt>기준 커밋</dt><dd className="mono">{short(p.base_commit, 10)}</dd>
-        <dt>patch_hash</dt><dd className="mono">{short(p.patch_hash)}</dd>
-        <dt>검증 캡슐</dt><dd className="mono">{short(p.validation_capsule_hash)}</dd>
-        {cap?.executions[0] && <><dt>실행 이미지</dt><dd className="mono">{short(cap.executions[0].runner_image_digest, 19)}</dd></>}
-        {live && <><dt>승인 만료</dt><dd><Remaining until={live.expires_at} now={now} /></dd></>}
-        {view?.apply_ledger && <><dt>반영 장부</dt><dd className="mono">{view.apply_ledger.state}</dd></>}
-      </dl>
+      <p className="pfacts" title="승인은 이 값들에 묶여요. 하나라도 바뀌면 승인이 무효가 돼요.">
+        승인 대상 · 기준 커밋 <span className="mono">{short(p.base_commit, 10)}</span> · 수정 <span className="mono">{short(p.patch_hash)}</span> · 검증 기록 <span className="mono">{short(p.validation_capsule_hash)}</span>
+        {cap?.executions[0] && <> · 실행 이미지 <span className="mono">{short(cap.executions[0].runner_image_digest.replace("sha256:", ""), 10)}</span></>}
+        {live && <> · 승인 만료 <Remaining until={live.expires_at} now={now} /></>}
+        {view?.apply_ledger && <> · 반영 기록 <span className="mono">{view.apply_ledger.state}</span></>}
+      </p>
 
       {err && <p className="formerr" role="alert">{err}</p>}
       {canReview && (
         <div className="approvebar">
           {expired && <p className="formerr" role="status">승인 시간이 지났어요. 내용을 다시 확인하고 승인하거나 거절하세요.</p>}
-          <p className="meta">승인은 이 diff·검증 캡슐·기준 커밋에 묶인 반영 권한 기록이에요. 파일은 아직 바뀌지 않아요.</p>
+          <p className="meta">승인해도 파일은 아직 바뀌지 않아요. 승인한 다음 ‘원본에 반영’을 눌러야 바뀌어요.</p>
           <div className="row">
             <button className="btn primary" disabled={busy} onClick={() => void review("approve")}>{expired ? "다시 승인" : "이 수정 승인"}</button>
-            <button className="btn" disabled={busy} onClick={() => void review("reject")}>거절 (원본 그대로 종료)</button>
+            <button className="btn" disabled={busy} onClick={() => void review("reject")}>거절하고 끝내기</button>
           </div>
         </div>
       )}
       {canApply && (
         <div className="approvebar">
-          <p className="meta">반영 직전에 서버가 HEAD·작업 트리·파일 해시·승인을 다시 확인해요. 커밋·stage·push는 하지 않아요.</p>
+          <p className="meta">반영 직전에 원본이 그사이 바뀌지 않았는지 다시 확인해요. 커밋·stage·push는 하지 않아요.</p>
           <div className="row">
-            <button className="btn primary" disabled={busy} onClick={() => void apply()}>원본 작업 트리에 반영</button>
+            <button className="btn primary" disabled={busy} onClick={() => void apply()}>원본에 반영</button>
           </div>
         </div>
       )}
-      {p.status === "stale" && <p className="note">원본에 새 커밋이 생겨 이 승인은 쓸 수 없어요. <a href="#impact">변경 영향</a> 화면에서 새 기준으로 다시 검증하세요.</p>}
+      {p.status === "stale" && <p className="note">원본에 새 커밋이 생겨 이 승인은 쓸 수 없어요. <a href="#impact">변경 영향</a> 탭에서 새 기준으로 다시 검증하세요.</p>}
       {p.status === "applied" && <p className="okline">원본 작업 트리에 반영했어요. 커밋·stage는 하지 않았어요. 변경은 git으로 직접 확인하세요.</p>}
     </li>
   );
 }
 
+/** The newest candidate is the one to review; earlier ones that failed stay one click away. */
 export function PatchPanel({ patches, run, onChanged }: { patches: PatchProposal[]; run: RunSummary; onChanged: () => void }) {
   if (!patches.length) return null;
+  const [latest, ...older] = [...patches].reverse();
   return (
-    <section className="panel">
-      <div className="panelhead"><h2>수정안 검토</h2><span className="meta">파일 1개 · 편집 최대 3개 · 30줄 이하 · 테스트 수정 불가</span></div>
-      <ul className="cards">{[...patches].reverse().map((p) => <PatchCard key={p.id} p={p} run={run} onChanged={onChanged} />)}</ul>
+    <section className="patches">
+      <h3>수정안</h3>
+      <ul className="cards bare"><PatchCard key={latest.id} p={latest} run={run} onChanged={onChanged} /></ul>
+      {older.length > 0 && (
+        <details className="fold">
+          <summary><span>먼저 시도한 수정안</span><span className="count">{older.length}</span></summary>
+          <ul className="cards bare">{older.map((p) => <PatchCard key={p.id} p={p} run={run} onChanged={onChanged} />)}</ul>
+        </details>
+      )}
     </section>
   );
 }
